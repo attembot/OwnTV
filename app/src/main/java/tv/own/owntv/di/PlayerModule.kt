@@ -66,4 +66,7 @@ val playerModule = module {
             registry = get(),
         )
     }
+    // Skip intro & credits: reads the playing title from the subtitle context above (player, subtitles,
+    // TheIntroDB repository, settings).
+    single { tv.own.owntv.player.SkipSegmentController(get(), get(), get(), get()) }
 }
