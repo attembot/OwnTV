@@ -486,8 +486,10 @@ fun OwnTVShell(
     val peekTitle = browserRailItems.firstOrNull { it.key == peekKey }?.title?.takeIf { it.isNotBlank() }
         ?: if (peekChannels == zapChannels) zapOverlayTitle else builtInListTitle(peekKey)
     // One count query per category: collected only while the browser that shows them is open.
-    val browserRailCounts by remember(liveVm, showCategoryBrowser) {
-        if (showCategoryBrowser) liveVm.railCounts else flowOf(emptyMap())
+    // Fork: the PiP channel picker is that same browser, so it counts too.
+    val countCategories = showCategoryBrowser || pipPicking || cornerBrowsing
+    val browserRailCounts by remember(liveVm, countCategories) {
+        if (countCategories) liveVm.railCounts else flowOf(emptyMap())
     }.collectAsStateWithLifecycle(emptyMap())
     // Follows the highlight in the Live list, so with no player open it changes on every D-pad step and
     // would invalidate the whole shell each time. Null then: only the player and its docked forms use it.
