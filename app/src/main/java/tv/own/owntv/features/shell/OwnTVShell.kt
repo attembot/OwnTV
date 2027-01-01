@@ -1149,9 +1149,16 @@ fun OwnTVShell(
     }
     // --- True PiP corner: audio arbitration + window gestures -------------------------------------
     // Mute/unmute the main stream regardless of which engine owns it (promoted-live ExoPlayer vs mpv).
-    val setMainMuted: (Boolean) -> Unit = { muted ->
-        if (liveOnExo) liveVm.previewEngine.setMuted(muted) else player.setMuted(muted)
+    val playerMute = remember(player) {
+        tv.own.owntv.features.multiview.MainPlayerMute(volume = { player.volume.value }, toggleMute = player::toggleMute)
     }
+    val setMainMuted: (Boolean) -> Unit = { muted ->
+        if (liveOnExo) liveVm.previewEngine.setMuted(muted)
+        if (muted && !liveOnExo) playerMute.mute() else playerMute.restore()
+    }
+    // Every load puts the main player's volume back up, some time after the retune was asked for.
+    val playerAudible by remember(player) { player.volume.map { it > 0 }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(true)
     val closeCorner = {
         setMainMuted(false) // hand the sound back to the main window
         audioOnCorner = false
@@ -1189,7 +1196,7 @@ fun OwnTVShell(
     // audioTick re-runs the plan after any retune (zap / Change main / Change PiP / swap) — those calls set
     // engine mutes out-of-band (ensurePlaying unmutes the main, openCorner re-mutes the corner) without
     // changing the other keys, which used to leave both windows audible or both silent.
-    LaunchedEffect(cornerActive, audioOnCorner, playerMode, liveOnExo, liveEngineState, audioTick) {
+    LaunchedEffect(cornerActive, audioOnCorner, playerMode, liveOnExo, liveEngineState, playerAudible, audioTick) {
         val plan = tv.own.owntv.features.multiview.PipAudio.plan(
             cornerActive = cornerActive,
             mainPresent = playerMode != PlayerMode.NONE,

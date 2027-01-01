@@ -41,4 +41,39 @@ class PipAudioTest {
         val plan = PipAudio.plan(cornerActive = true, mainPresent = true, audioOnCorner = true)
         assertEquals(PipAudioPlan(muteMain = true, muteCorner = false), plan)
     }
+
+    /** The main player's volume and mute button, as core has them. */
+    private class FakeMain(var volume: Int) {
+        private var before = 100
+        val mute = MainPlayerMute({ volume }, { if (volume > 0) { before = volume; volume = 0 } else volume = before })
+    }
+
+    @Test
+    fun mainMute_silencesAndBringsTheLevelBack() {
+        val main = FakeMain(80)
+        main.mute.mute()
+        main.mute.mute() // the plan is applied again: still silent
+        assertEquals(0, main.volume)
+        main.mute.restore()
+        assertEquals(80, main.volume)
+    }
+
+    @Test
+    fun mainMute_holdsAfterALoadPutTheVolumeBackUp() {
+        val main = FakeMain(80)
+        main.mute.mute()
+        main.volume = 100 // a retune
+        main.mute.mute()
+        assertEquals(0, main.volume)
+        main.mute.restore()
+        assertEquals(100, main.volume)
+    }
+
+    @Test
+    fun mainMute_leavesAPlayerTheUserMutedAlone() {
+        val main = FakeMain(0)
+        main.mute.mute()
+        main.mute.restore()
+        assertEquals(0, main.volume)
+    }
 }

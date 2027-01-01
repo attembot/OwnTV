@@ -27,3 +27,28 @@ object PipAudio {
         else -> PipAudioPlan(muteMain = false, muteCorner = true)
     }
 }
+
+/**
+ * Silences the main player while the corner has the sound, and brings back the level it had.
+ *
+ * Core's main player has no mute of its own any more, only a volume, and [toggleMute] is what its own mute
+ * button does: zero and back, remembered for no title. Loading a channel or film sets the volume anew, so
+ * [mute] may be called again at any time. A player the *user* had muted is left as it was.
+ *
+ * ExoPlayer live channels have a real mute and do not need this.
+ */
+class MainPlayerMute(private val volume: () -> Int, private val toggleMute: () -> Unit) {
+    private var mutedHere = false
+
+    fun mute() {
+        if (volume() <= 0) return
+        mutedHere = true
+        toggleMute()
+    }
+
+    fun restore() {
+        if (!mutedHere) return
+        mutedHere = false
+        if (volume() <= 0) toggleMute()
+    }
+}
