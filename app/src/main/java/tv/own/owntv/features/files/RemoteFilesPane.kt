@@ -384,13 +384,15 @@ internal fun RemoteFilesPane(
             )
             if (shownRoot != null) StageSearchField(query, { query = it }, stringResource(R.string.common_search),
                 // Inside a server the remote's Back goes up; an empty folder's focus waits here.
-                Modifier.widthIn(max = 260.mpx).focusRequester(headerFocus))
+                fieldModifier = Modifier.widthIn(max = 260.mpx).focusRequester(headerFocus))
         }
         when {
             contents?.result?.isFailure == true -> {
                 Text(stringResource(R.string.files_folder_unavailable), color = StageColors.Muted, style = stageText(21, 500))
                 StageButton(stringResource(R.string.common_retry), { refresh++ })
             }
+            shownRoot != null && contents == null ->
+                Text(stringResource(R.string.settings_loading), color = StageColors.Muted, style = stageText(21, 500))
             shownRoot != null && listing != null && entries.isEmpty() -> Text(
                 if (query.isBlank()) stringResource(R.string.files_empty) else stringResource(R.string.search_nothing_found, query),
                 color = StageColors.Muted, style = stageText(21, 500),

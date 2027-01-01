@@ -21,6 +21,7 @@ import org.koin.android.ext.koin.androidLogger
 import org.koin.core.context.GlobalContext
 import org.koin.core.context.startKoin
 import org.koin.core.logger.Level
+import tv.own.owntv.core.goback.StartGuard
 import tv.own.owntv.core.util.Perf
 import tv.own.owntv.core.di.coreModule
 import tv.own.owntv.core.di.databaseModule
@@ -64,6 +65,7 @@ class OwnTVApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
      * every Locale.getDefault() reader still depend on it.
      */
     override fun attachBaseContext(base: Context) {
+        tv.own.owntv.core.goback.GoBack.beforeStart(base)
         val tag = tv.own.owntv.core.i18n.LocaleStore.from(base).readBlocking()
         tv.own.owntv.core.i18n.AppLocale.applyGlobally(tag)
         super.attachBaseContext(tv.own.owntv.core.i18n.AppLocale.wrap(base, tag))
@@ -103,7 +105,7 @@ class OwnTVApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
         // Core has its own BuildConfig, which carries none of this: a library gets no version at all,
         // and the edge key and the maintainer switch are the app's build inputs. Hand them over before
         // the first reader — CrashRecorder, two lines down (see CoreBuildInfo).
-        tv.own.owntv.core.CoreBuildInfo.versionName = BuildConfig.VERSION_NAME
+        tv.own.owntv.core.CoreBuildInfo.versionName = BuildConfig.VERSION_NAME.removeSuffix("-fork") // Fork: as the release tag has it; "Go back" looks the release up by it.
         tv.own.owntv.core.CoreBuildInfo.versionCode = BuildConfig.VERSION_CODE
         tv.own.owntv.core.CoreBuildInfo.edgeKey = BuildConfig.TMDB_EDGE_KEY
         tv.own.owntv.core.CoreBuildInfo.devTools = BuildConfig.DEV_TOOLS
@@ -116,12 +118,14 @@ class OwnTVApp : Application(), SingletonImageLoader.Factory, androidx.work.Conf
         // Fork: check THIS fork's releases. Upstream's APKs could never install over this build anyway
         // (different signing key and application id), and the fork's dated versions outrank every 4.x/5.x.
         tv.own.owntv.core.CoreBuildInfo.releaseRepo = "attembot/OwnTV"
-        // Fixed for this process before any player exists: the setting applies only after a restart.
-        tv.own.owntv.core.player.FfmpegAudioSetting.load(this)
         // First thing after the context exists: a crash from here on leaves a trace on disk that the
         // user can export from Settings, instead of being lost with the process.
         tv.own.owntv.core.util.CrashRecorder.diagnostics = { tv.own.owntv.player.LiveDiagnosticsLog.snapshot() }
         tv.own.owntv.core.util.CrashRecorder.install(this)
+        if (StartGuard.isRescueProcess(this)) return
+        if (StartGuard.begin(this)) return
+        // Fixed for this process before any player exists: the setting applies only after a restart.
+        tv.own.owntv.core.player.FfmpegAudioSetting.load(this)
         // Core learns a panel's session limit while syncing; the engine is what acts on it. Registered
         // before Koin so the very first source flow already reaches the player (see LiveSessionLimit).
         tv.own.owntv.core.player.LiveSessionLimit.report = tv.own.owntv.player.LiveStreamQuirks::rememberSessionLimit

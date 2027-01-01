@@ -77,6 +77,7 @@ class SettingsViewModel(
     private val metadataProvider: tv.own.owntv.core.metadata.MetadataProvider,
     private val metadataRepository: tv.own.owntv.core.metadata.MetadataRepository,
     private val metadataBudget: tv.own.owntv.core.metadata.MetadataBudget,
+    private val tmdbRoutes: tv.own.owntv.core.metadata.TmdbRoutes,
     private val stalkerAuth: tv.own.owntv.core.stalker.StalkerAuthManager,
     private val stalkerClient: tv.own.owntv.core.stalker.StalkerClient,
     private val xtreamClient: tv.own.owntv.core.parser.XtreamClient,
@@ -528,6 +529,12 @@ class SettingsViewModel(
 
     fun clearSavedAudioDelay() { viewModelScope.launch { playbackPrefs.clearAudioDelay() } }
 
+    /** Titles and channels with a remembered audio or subtitle language, "off" included. */
+    val savedTrackCount: StateFlow<Int> =
+        playbackPrefs.observeTrackCount().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    fun clearSavedTracks() { viewModelScope.launch { playbackPrefs.clearTracks() } }
+
     /** Rewind/forward step in a movie or episode, and the separate one for a live archive. */
     val seekStepSec: StateFlow<Int> = settings.seekStepSec
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), tv.own.owntv.core.settings.SeekSteps.DEFAULT_SEEK_STEP_SEC)
@@ -684,7 +691,7 @@ class SettingsViewModel(
             categoryDao.observe(sourceIds, tv.own.owntv.core.model.MediaType.LIVE).first(),
             customizations.hiddenCategories,
             isKids,
-        )
+        ) - customizations.shownLinkedFolderIds
         return channelDao.searchList(nameKeyOf(query.trim()), sourceIds, 500)
             .asSequence()
             .filter { tv.own.owntv.core.customize.CustomizeKeys.channel(it) !in customizations.hiddenItems }
@@ -1468,6 +1475,11 @@ class SettingsViewModel(
 
     fun resetImport() = importer.reset()
 
+    /** Moves a playlist one place in its group; every list that shows or merges playlists follows. */
+    fun movePlaylist(source: SourceEntity, up: Boolean) {
+        viewModelScope.launch { sourceRepository.move(settings.activeProfileId.first(), source.id, up) }
+    }
+
     /** Cancelling the job cancels core's import, which runs the same cleanup an outright failure does. */
     fun cancelImport() {
         importJob?.cancel()
@@ -1736,12 +1748,14 @@ class SettingsViewModel(
     val metadataTier: StateFlow<tv.own.owntv.core.metadata.MetadataConfig.Tier> =
         settings.metadataConfigFlow
             .map { it.tier }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), tv.own.owntv.core.metadata.MetadataConfig.Tier.DEFAULT_WORKER)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), tv.own.owntv.core.metadata.MetadataConfig.Tier.BUILT_IN)
+
+    /** The built-in service is on the shared Worker right now, the one route with an allowance. */
+    val metadataOnWorker: StateFlow<Boolean> = tmdbRoutes.onWorker
 
     /**
      * This install's remaining metadata allowance, for the status row on the Metadata screen. Only
-     * meaningful on the shared default-Worker tier; the screen hides the row on the other two, which
-     * are the user's own resource and are never metered.
+     * meaningful while [metadataOnWorker]; TMDB itself, an own key and an own server are never metered.
      *
      * Refreshed when the screen asks ([refreshMetadataBudget]) rather than continuously — it is a
      * DataStore read and the number only moves while the user is browsing, not while they sit in

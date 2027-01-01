@@ -2,6 +2,9 @@
 
 package tv.own.owntv.features.epg
 
+import tv.own.owntv.core.content.allItemIds
+import tv.own.owntv.core.content.listChannels
+import tv.own.owntv.core.content.providerOrder
 import tv.own.owntv.core.epg.displayLogoUrl
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -37,11 +40,10 @@ import tv.own.owntv.core.database.dao.EpgDao
 import tv.own.owntv.core.database.dao.ProfileDao
 import tv.own.owntv.core.database.dao.SourceDao
 import tv.own.owntv.core.database.dao.resolveExistingProfileId
-import tv.own.owntv.core.epg.CatchupUrl
 import tv.own.owntv.core.epg.EpgAutoMatcher
 import tv.own.owntv.core.epg.GuideCandidate
 import tv.own.owntv.core.epg.GuideCandidates
-import tv.own.owntv.core.model.SourceType
+import tv.own.owntv.core.live.CatchupWindow
 import tv.own.owntv.core.live.serialize
 import tv.own.owntv.features.live.LiveCategoryMemory
 import tv.own.owntv.features.live.LiveRailItem
@@ -66,7 +68,6 @@ sealed interface EpgMessage {
 }
 
 sealed interface EpgMatchSummary {
-    data object CatchupUnavailable : EpgMatchSummary
     data object MatchedNoProgrammes : EpgMatchSummary
     data object AddPlaylist : EpgMatchSummary
     data object NoData : EpgMatchSummary
@@ -107,8 +108,6 @@ class EpgViewModel(
     private val favoriteDao: tv.own.owntv.core.database.dao.FavoriteDao,
     private val userDataWriter: tv.own.owntv.core.backup.UserDataWriter,
     private val categoryDao: tv.own.owntv.core.database.dao.CategoryDao,
-    private val streamUrlResolver: tv.own.owntv.core.stalker.StreamUrlResolver,
-    private val externalPlayerLauncher: tv.own.owntv.core.player.ExternalPlayerLauncher,
     private val customCategoryDao: tv.own.owntv.core.database.dao.CustomCategoryDao,
     private val recordings: tv.own.owntv.core.recording.RecordingManager,
     /** The provider-guide half of a row, for channels whose stored guide stops short — the app-wide
@@ -603,56 +602,16 @@ class EpgViewModel(
     // ExoPlayer-first ladder, the per-channel engine pin and the learned decode quirks, and `play()`
     // also recorded its own history row. They were unreachable (the shell always supplies the
     // callbacks), so EpgScreen now REQUIRES them and these copies are gone: LiveViewModel is the one
-    // place a live channel or an archive programme starts. `playCatchupExternal` below is different —
-    // it hands the URL to another app, so it stays.
+    // place a live channel or an archive programme starts, in the app or in another player.
 
-    /** Which player takes a catch-up archive — read by the Guide's programme dialog to route itself. */
+    /** Which player takes a catch-up archive — shown in the Guide's programme menu. */
     val catchupPlayer: StateFlow<SettingsRepository.CatchupPlayer> = settings.catchupPlayer
         .stateIn(viewModelScope, SharingStarted.Eagerly, SettingsRepository.CatchupPlayer.INTERNAL)
 
-    /** Hand an archive programme to an external app (VLC, MX Player) instead of the in-app player. */
-    fun playCatchupExternal(channel: ChannelEntity, programme: EpgProgrammeEntity) {
-        viewModelScope.launch {
-            val profileId = settings.activeProfileId.first()
-            if (!tv.own.owntv.core.content.AdultCategoryClassifier.allows(profileId, channel.categoryId, profileDao, categoryDao) || customize.sealsCategory(profileId, channel.categoryId)) return@launch
-            val url = withContext(kotlinx.coroutines.Dispatchers.IO) { catchupUrlFor(channel, programme) }
-            if (url == null) {
-                _matchSummary.value = EpgMatchSummary.CatchupUnavailable
-                return@launch
-            }
-            val source = withContext(kotlinx.coroutines.Dispatchers.IO) { sourceDao.getById(channel.sourceId) }
-            externalPlayerLauncher.launch(
-                url = url,
-                title = channel.name,
-                subtitle = programme.title,
-                userAgent = source?.userAgent,
-                httpHeaders = tv.own.owntv.core.settings.SourceOverrides.headersWithReferer(channel.httpHeaders, source),
-            )
-        }
-    }
-
-    /** Build the catch-up URL for a [programme] on [channel], or null if the provider can't serve it. */
-    private suspend fun catchupUrlFor(channel: ChannelEntity, programme: EpgProgrammeEntity): String? {
-        val source = sourceDao.getById(channel.sourceId) ?: return null
-        // Stalker archive URLs are minted per-play via create_link; the others are
-        // pure string templates handled by CatchupUrl.
-        if (source.type == SourceType.STALKER) {
-            return channel.remoteId?.let { rid ->
-                runCatching { streamUrlResolver.resolveCatchup(source, rid, programme.startMs, programme.stopMs) }
-                    .onFailure { android.util.Log.w("EpgViewModel", "Stalker catch-up resolve failed channelId=${channel.id}", it) }
-                    .getOrNull()
-            }
-        }
-        return CatchupUrl.forSource(channel, programme, source, settings.resolveCatchupTimeZone(source), xtream)
-    }
-
     /** True when a programme can be played from the archive: a catch-up channel, already started, and
      *  still inside the channel's archive window. The Guide gates its "Watch from start" button on this. */
-    fun canCatchup(channel: ChannelEntity, programme: EpgProgrammeEntity, now: Long): Boolean {
-        if (!channel.catchup || programme.startMs > now) return false
-        val windowMs = channel.catchupDays.coerceAtLeast(1) * 24L * 60 * 60 * 1000
-        return now - programme.startMs <= windowMs
-    }
+    fun canCatchup(channel: ChannelEntity, programme: EpgProgrammeEntity, now: Long): Boolean =
+        CatchupWindow.canReplay(channel, programme.startMs, now)
 
     /** Live channels this profile has favourited — so the Guide can show/toggle a channel's star. */
     val favoriteChannelIds: StateFlow<Set<Long>> = settings.activeProfileId
@@ -1024,7 +983,7 @@ class EpgViewModel(
         val folderKey = (filter as? tv.own.owntv.core.live.LiveKey.Folder)
             ?.let { categoryDao.getById(it.id) }?.let(CustomizeKeys::category)
         val memberIds: Set<Long>? = when (filter) {
-            is tv.own.owntv.core.live.LiveKey.Custom -> if (filter.id in cust.sealedCategories) emptySet() else customCategoryDao.itemIds(pid, MediaType.LIVE, filter.id).toSet()
+            is tv.own.owntv.core.live.LiveKey.Custom -> if (filter.id in cust.sealedCategories) emptySet() else customCategoryDao.allItemIds(pid, MediaType.LIVE, filter.id, cust.foldersOf(filter.id))
             tv.own.owntv.core.live.LiveKey.Favorites -> favoriteIds
             tv.own.owntv.core.live.LiveKey.History ->
                 historyDao.getForProfileType(pid, MediaType.LIVE).mapTo(HashSet()) { it.itemId }
@@ -1037,7 +996,10 @@ class EpgViewModel(
         val liveTvSort = alphaSort || sortGuideMode == SettingsRepository.GuideSort.PROVIDER || sortGuideMode == SettingsRepository.GuideSort.LIVE_TV
         val liveOrder: Map<Long, Int>? = if (!liveTvSort) null else when (filter) {
             is tv.own.owntv.core.live.LiveKey.Folder -> folderKey?.let { channelDao.snapshotByCategoryManual(filter.id, pid, it, alphaSort, MAX_CHANNELS) }
-            is tv.own.owntv.core.live.LiveKey.Custom -> customCategoryDao.snapshotChannels(pid, filter.id, playlistIds, alphaSort, MAX_CHANNELS)
+            is tv.own.owntv.core.live.LiveKey.Custom -> customCategoryDao.listChannels(
+                pid, filter.id, playlistIds, cust.foldersOf(filter.id),
+                if (alphaSort) SettingsRepository.SortMode.ALPHA else SettingsRepository.SortMode.PLAYLIST, MAX_CHANNELS,
+            )
             tv.own.owntv.core.live.LiveKey.Favorites ->
                 channelDao.snapshotFavoritesManual(pid, tv.own.owntv.core.database.entity.ContentOrderEntity.FAV_CONTEXT, playlistIds, MAX_CHANNELS)
             else -> null
@@ -1045,17 +1007,16 @@ class EpgViewModel(
         // Heavy work — filter hidden, apply renames + manual EPG matches, sort, category-filter — runs off
         // the main thread (#3/#5) so a 50k-channel playlist never freezes the UI building the guide list.
         val channels = withContext(Dispatchers.Default) {
+            // One rule for the channels that carry a guide id and for those a match brings in.
+            val shown = { ch: ChannelEntity -> tv.own.owntv.core.live.isChannelVisible(ch, cust, hiddenCatIds, filter) }
             val auto = rawChannels
-                .filter { CustomizeKeys.channel(it) !in cust.hiddenItems && it.categoryId !in cust.sealedCategoryIds }
-                .filter {
-                    memberIds != null || it.categoryId == null || it.categoryId !in hiddenCatIds
-                }
+                .filter(shown)
                 .map { ch -> cust.itemNames[CustomizeKeys.channel(ch)]?.let { ch.copy(name = it) } ?: ch }
-            val matched = applyEpgMatches(auto, cust, playlistIds, q)
+            val matched = applyEpgMatches(auto, cust, playlistIds, q, shown)
             // The Order menu: Provider (also the old stored LIVE_TV value), A–Z,
             // Catch-up first, Favourites first. The last two only float those channels to the top.
             val byAlpha = compareBy<ChannelEntity> { it.name.lowercase() }
-            val byProvider = compareBy<ChannelEntity>({ it.sourceId }, { it.sortOrder }, { it.name.lowercase() })
+            val byProvider = providerOrder(playlistIds)
             val byLiveTv = liveOrder?.let { order -> compareBy<ChannelEntity> { order[it.id] ?: Int.MAX_VALUE }.then(if (alphaSort) byAlpha else byProvider) }
             when (sortGuideMode) {
                 SettingsRepository.GuideSort.ALPHA -> matched.sortedWith(byLiveTv ?: byAlpha)
@@ -1143,6 +1104,7 @@ class EpgViewModel(
         cust: tv.own.owntv.core.customize.SectionCustomizations,
         playlistIds: List<Long>,
         query: String,
+        shown: (ChannelEntity) -> Boolean,
     ): List<ChannelEntity> {
         val matches = cust.epgMatches
         if (matches.isEmpty()) return auto
@@ -1173,6 +1135,7 @@ class EpgViewModel(
             for (key in missingKeys) {
                 val epgId = matches[key] ?: continue
                 val ch = resolved[CustomizeKeys.tailOf(key)]?.singleOrNull() ?: continue
+                if (!shown(ch)) continue
                 if (CustomizeKeys.channel(ch) in byKey) continue // already in the list, already overridden
                 val name = cust.itemNames[key] ?: ch.name
                 if (query.isNotBlank() && !name.contains(query, ignoreCase = true)) continue

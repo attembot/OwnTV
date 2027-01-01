@@ -95,6 +95,7 @@ internal fun AudioPlayerHud(player: OwnTVPlayer, onMinimize: () -> Unit, onClose
     val position by player.position.collectAsStateWithLifecycle()
     val duration by player.duration.collectAsStateWithLifecycle()
     val playing by player.isPlaying.collectAsStateWithLifecycle()
+    val playRequested = rememberPlayRequested(remember(player) { MpvPlaybackEngine(player) })
     val engine by player.engineChip.collectAsStateWithLifecycle()
     val failure by player.errorInfo.collectAsStateWithLifecycle()
     val speed by player.speed.collectAsStateWithLifecycle()
@@ -242,7 +243,7 @@ internal fun AudioPlayerHud(player: OwnTVPlayer, onMinimize: () -> Unit, onClose
                                     modifier = Modifier.focusRequester(minimizeFocus).focusProperties { down = seekFocus },
                                     onClick = onMinimize)
                                 AudioRoundControl(stringResource(R.string.content_close), OwnTVIcon.CLOSE, 34.dp,
-                                    modifier = Modifier.focusProperties { down = seekFocus; right = tabFocus.getValue(tab) },
+                                    modifier = Modifier.focusProperties { down = seekFocus; end = tabFocus.getValue(tab) },
                                     onClick = onClose)
                             }
                             Column(
@@ -286,8 +287,8 @@ internal fun AudioPlayerHud(player: OwnTVPlayer, onMinimize: () -> Unit, onClose
                                     AudioRoundControl(stringResource(R.string.settings_remote_button_previous), OwnTVIcon.SKIP_PREVIOUS, 42.dp,
                                         enabled = nav.hasPrev, onClick = player::previous)
                                     AudioRoundControl(
-                                        stringResource(if (playing) R.string.content_downloads_pause else R.string.content_play),
-                                        if (playing) OwnTVIcon.PAUSE else OwnTVIcon.PLAY, 62.dp,
+                                        stringResource(if (playRequested) R.string.content_downloads_pause else R.string.content_play),
+                                        if (playRequested) OwnTVIcon.PAUSE else OwnTVIcon.PLAY, 62.dp,
                                         modifier = Modifier.focusRequester(playFocus), primary = accent, onClick = player::togglePlayPause,
                                     )
                                     AudioRoundControl(stringResource(R.string.settings_remote_button_next), OwnTVIcon.SKIP_NEXT, 42.dp,
@@ -309,7 +310,7 @@ internal fun AudioPlayerHud(player: OwnTVPlayer, onMinimize: () -> Unit, onClose
                                             dialog = HudDialog.SLEEP_TIMER
                                         })
                                     AudioRoundControl(stringResource(R.string.audio_track), OwnTVIcon.AUDIO, 34.dp,
-                                        modifier = Modifier.focusRequester(trackFocus).focusProperties { right = tabFocus.getValue(tab) },
+                                        modifier = Modifier.focusRequester(trackFocus).focusProperties { end = tabFocus.getValue(tab) },
                                         onClick = {
                                             dialogReturnFocus = trackFocus
                                             dialog = HudDialog.AUDIO
@@ -337,9 +338,9 @@ internal fun AudioPlayerHud(player: OwnTVPlayer, onMinimize: () -> Unit, onClose
                                     }
                                     AudioPanelTab(stringResource(label), tab == item, accent,
                                         Modifier.focusRequester(tabFocus.getValue(item)).focusProperties {
-                                            if (item == AudioTab.LYRICS) left = trackFocus
-                                            else left = tabFocus.getValue(AudioTab.entries[item.ordinal - 1])
-                                            if (item != AudioTab.INFO) right = tabFocus.getValue(AudioTab.entries[item.ordinal + 1])
+                                            if (item == AudioTab.LYRICS) start = trackFocus
+                                            else start = tabFocus.getValue(AudioTab.entries[item.ordinal - 1])
+                                            if (item != AudioTab.INFO) end = tabFocus.getValue(AudioTab.entries[item.ordinal + 1])
                                         }) { chosenTab = item }
                                 }
                             }

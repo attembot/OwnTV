@@ -2,7 +2,8 @@
 
 A tiny Cloudflare Worker that proxies TMDB `/3/...` API calls, injects a server-side TMDB API
 key, and edge-caches the JSON responses so a large user base costs only a handful of real TMDB
-calls. This is the same proxy logic OwnTV's built-in default metadata server runs.
+calls. OwnTV normally asks TMDB directly. Its relay uses this proxy logic when the network
+cannot reach TMDB.
 
 You can run your **own free copy in about 10 minutes** and point OwnTV at it — no programming
 needed. A personal copy serves only your own devices, so it needs none of the abuse-protection
@@ -46,8 +47,7 @@ the public deployment carries (see [`../README.md`](../README.md)).
 8. In OwnTV on your TV: **Settings → Content & metadata → Metadata (TMDB) → Get advanced TMDB info** →
    enter your worker address as **Server** (without any `/3/...` part) → **Test lookup** should succeed.
 
-That's it. Your TMDB key never leaves your Cloudflare account, and repeated lookups are served
-from Cloudflare's cache without hitting TMDB at all.
+That's it. Your Worker sends its key to TMDB. OwnTV needs only your Worker’s URL.
 
 ## 🛠️ Developer way — wrangler CLI
 
@@ -70,12 +70,12 @@ The deployed URL is printed by `wrangler deploy`; test and configure it as in st
 ## Notes
 
 - Free-plan limits (~100k Worker requests/day) are far more than enough for personal use. Ordinary
-  search/details responses are fresh for 30 days; fast-changing Trending responses are fresh for 15 minutes.
+  search/details responses are fresh for 2 days; fast-changing Trending responses are fresh for 15 minutes.
 - Equivalent query strings share one cache entry even when their parameter order differs. A caller-supplied
   `api_key` is discarded, so it never changes authentication or cache identity.
 - TMDB calls time out after eight seconds and retry once for transport errors, rate limits and temporary
   upstream failures. If TMDB is unavailable, a previously cached metadata response may be served for up to
-  90 days and a Trending response for up to 24 hours instead of making Home fail empty.
+  3 days and a Trending response for up to 24 hours instead of making Home fail empty.
 - Only GET requests to `/3/...` are proxied; everything else is rejected.
 - Upstream errors are never cached. JSON errors and response headers include a request id plus cache state
   (`HIT`, `MISS`, or `STALE`) to make self-hosted troubleshooting easier without exposing the TMDB key.

@@ -53,9 +53,11 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.em
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
@@ -378,17 +380,19 @@ internal fun guideProgrammeActions(
             when (status) {
                 tv.own.owntv.core.model.RecordingStatus.RECORDING -> R.string.recording_stop
                 tv.own.owntv.core.model.RecordingStatus.SCHEDULED -> R.string.common_cancel
+                tv.own.owntv.core.model.RecordingStatus.COMPLETED -> R.string.recording_group_completed
                 else -> R.string.recording_record
             },
         ),
         onRecord = when (status) {
             tv.own.owntv.core.model.RecordingStatus.RECORDING -> ({ vm.stopRecording(recording) })
             tv.own.owntv.core.model.RecordingStatus.SCHEDULED -> ({ vm.cancelRecording(recording) })
+            tv.own.owntv.core.model.RecordingStatus.COMPLETED -> null
             else -> if (upcoming) ({ vm.record(ch, p) }) else null
         },
         seriesActive = seriesRule != null,
         onSeries = if (upcoming) ({ seriesRule?.let { vm.stopSeries(it) } ?: vm.recordSeries(ch, p) }) else null,
-        onRecordFromCatchup = if (!upcoming && canCatchup && recording == null) ({ vm.record(ch, p) }) else null,
+        onRecordFromCatchup = if (!upcoming && canCatchup && tv.own.owntv.core.recording.RecordingRules.canSchedule(status)) ({ vm.record(ch, p) }) else null,
         isFavorite = ch.id in favoriteIds,
         onFavorite = { vm.toggleFavoriteChannel(ch) },
         onPickEpg = onPickEpg,
@@ -410,7 +414,7 @@ internal fun GuideProgrammeMenu(title: String, subtitle: String, actions: GuideP
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     val formatTime = rememberSystemTimeFormatter()
-    val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val player = actions.catchupPlayer
     val playerLabel = stringResource(
         when (player) {
@@ -541,7 +545,7 @@ internal fun GuideOrderMenu(
             )
         }
         // SHOW, as the Series page's order menu has it: a filter, not an order.
-        StageGroupLabel(stringResource(R.string.content_menu_group_show).uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale))
+        StageGroupLabel(stringResource(R.string.content_menu_group_show).uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]))
         StageMenuItem(
             text = stringResource(R.string.content_epg_show_empty), icon = OwnTVIcon.EYE_OFF,
             value = stringResource(if (showEmpty) R.string.common_on else R.string.common_off),
@@ -574,7 +578,7 @@ internal fun GuideChannelMenu(
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     GuideMenuHost(x = 1150f, top = 64.mpx, width = 560.mpx, onDismiss = onDismiss) {
         StageMenuHeader(
             title = listOfNotNull(channel.number?.takeIf { showNumber }?.toString(), tv.own.owntv.core.live.ProviderTags.parse(channel.name).name).joinToString(" · "),
@@ -649,18 +653,6 @@ internal fun localMidnight(ms: Long): Long = java.util.Calendar.getInstance().ap
     set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
     set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
 }.timeInMillis
-
-/** OK on a programme that has been on, with Play catch-up in = Ask: which player takes the archive. */
-@Composable
-internal fun GuideCatchupChooser(onInternal: () -> Unit, onExternal: () -> Unit, onDismiss: () -> Unit) {
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-    GuideMenuHost(x = 750f, top = 440.mpx, width = 470.mpx, onDismiss = onDismiss) {
-        StageMenuHeader(title = stringResource(R.string.settings_catchup_player), subtitle = stringResource(R.string.content_epg_player_choice_description))
-        StageMenuItem(text = stringResource(R.string.content_epg_own_player), icon = OwnTVIcon.PLAY, onClick = { onDismiss(); onInternal() }, modifier = Modifier.focusRequester(focus))
-        StageMenuItem(text = stringResource(R.string.content_epg_external_player), icon = OwnTVIcon.EXTERNAL, onClick = { onDismiss(); onExternal() })
-    }
-}
 
 /**
  * The Auto-match review: a glass popup 1080 wide — "Auto-match EPG · 41 channels matched",
@@ -805,7 +797,7 @@ private fun GuideReviewRow(
     ) {
         LivePlate(s.channel.displayLogoUrl, 70.mpx, 50.mpx)
         Text(s.channel.name, style = stageText(20, 700), color = StageColors.Text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(300.mpx))
-        Text("→", style = stageText(22, 400), color = StageColors.Dim)
+        Text(if (LocalLayoutDirection.current == LayoutDirection.Rtl) "←" else "→", style = stageText(22, 400), color = StageColors.Dim)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.mpx), verticalAlignment = Alignment.CenterVertically) {
             Text(s.epgName ?: s.epgChannelId, style = stageText(18, 400), color = stageTone(Color(0xFFD3DCD8), StageColors.Body), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             Text(
@@ -819,7 +811,7 @@ private fun GuideReviewRow(
         // ▶ from any row's Skip reaches Accept all (Done for a single match): no scrolling past thousands of rows.
         StageTool(
             text = stringResource(R.string.content_epg_skip), icon = OwnTVIcon.CLOSE, onClick = onSkip,
-            modifier = Modifier.focusProperties { right = bulkFocus },
+            modifier = Modifier.focusProperties { end = bulkFocus },
         )
     }
 }

@@ -12,7 +12,7 @@
 
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Android%20TV-3DDC84?logo=android&logoColor=white">
-  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white">
+  <img alt="Kotlin" src="https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white">
   <img alt="Compose for TV" src="https://img.shields.io/badge/Jetpack%20Compose-for%20TV-4285F4?logo=jetpackcompose&logoColor=white">
   <img alt="Player" src="https://img.shields.io/badge/engines-libmpv%20%2B%20ExoPlayer-FB8C00">
   <img alt="License" src="https://img.shields.io/badge/license-GPLv3-blue">
@@ -66,6 +66,7 @@ Questions, ideas, bug reports — **join the OwnTV Telegram group:**
 - **Subtitles** — text, image and closed captions, plus OpenSubtitles search and local files
 - **Skip intro, recap, end credits and preview** in films and series — a button or automatically, from [TheIntroDB](https://theintrodb.org/)
 - Resume, next-episode auto-play, mini-player/PiP, picture-in-picture when you press Home, audio-only mode, live stream-info overlay
+- **Go live** when a live HLS or DASH channel has fallen behind, and a channel's programmes from the channel list without leaving the picture
 - One **Channel numbers** switch for the Guide, previews, player, Search and channel pickers
 - Reset saved zoom and volume for one profile without changing anyone else’s settings
 - Media-session transport keys and proper audio focus — it behaves like a TV app
@@ -74,9 +75,10 @@ Questions, ideas, bug reports — **join the OwnTV Telegram group:**
 ### 🧭 Browse
 - **Home** with Continue Watching and **Now Trending** (TMDB rankings matched to what your provider can actually play)
 - Live TV · Movies · Series · Downloads · Guide, with per-profile row order, Favorites, History and search
-  (voice search where the TV has a speech recogniser)
-- **Multiple playlists** at once, with provider labels everywhere they could be confused
-- Rename, hide, reorder and combine categories; bulk rename rules
+  (voice search in the search boxes where the TV has a speech recogniser and a microphone; Android asks for
+  the microphone the first time you press it, and OwnTV listens only then and keeps no recording)
+- **Multiple playlists** at once, in your own order, with provider labels everywhere they could be confused
+- Rename, hide, reorder and combine categories, or let one of your own follow whole provider folders; bulk rename rules
 - **TMDB** posters, plots, cast and trailers in 40 languages — scales to ~50k channels / ~168k movies
 - **Two layouts for Movies & Series** — the classic three panels, or **Cinematic**: the focused title's artwork full-bleed behind the whole screen, with its details and cast above a wide poster grid
 - Adjustable panel widths per section, including hiding the preview pane entirely
@@ -90,7 +92,8 @@ Questions, ideas, bug reports — **join the OwnTV Telegram group:**
 - Custom **DNS** (Google, Cloudflare, Quad9, DoH or your own)
 
 ### ⏺️ Recording & Multiview
-- Record live TV from the guide, the channel list or while watching — including every showing of a programme
+- Record live TV from the guide, the channel list or while watching — including every showing of a programme, even when the guide moves it
+- Recordings carry on after a network drop, stay playable when the drive fills up, and go on in a second file where a FAT32 drive ends at 4 GB
 - **Multiview** — up to four channels at once, with one carrying the sound
 - OwnTV measures how many streams your provider allows and warns before it refuses one
 
@@ -105,7 +108,7 @@ Questions, ideas, bug reports — **join the OwnTV Telegram group:**
   Picture or Plain background
 - **Dark and Light themes** (or follow the TV) across the whole app, the player included
 - Font sizing for the interface and for popups, independently
-- **Remote Shortcuts** — map spare colour, number, channel and media keys to 26 actions; **Player buttons**
+- **Remote Shortcuts** — map spare colour, number, channel and media keys to 28 actions; **Player buttons**
   choose what OK and a held OK do in the player, swap channel up/down, and turn number keys off
 - **Menu labels** — the section names beside the menu icons: off, when focused, or always
 - **26 interface languages**, RTL-aware, chosen before anything else on a fresh install
@@ -137,12 +140,12 @@ More in **[extras/screenshots/](extras/screenshots/)**.
 
 | Area | Choice |
 |------|--------|
-| Language | Kotlin 2.4.20 (no `kotlin-android` plugin) |
-| Build | AGP 9.4.0 / Gradle 9.8.2, KSP2 2.3.11, JDK 25 |
-| UI | Jetpack Compose for TV (`androidx.tv:tv-material` 1.1.0), Compose BOM 2026.08.00 |
-| Media | **libmpv** (FFmpeg) · **ExoPlayer/Media3** 1.11.1 |
+| Language | Kotlin 2.5.0 (no `kotlin-android` plugin) |
+| Build | AGP 9.5.3 / Gradle 9.9.4, KSP2 2.3.16, JDK 25 |
+| UI | Jetpack Compose for TV (`androidx.tv:tv-material` 1.1.0), Compose BOM 2026.12.00 |
+| Media | **libmpv** (FFmpeg) · **ExoPlayer/Media3** 1.11.2 |
 | Database | Room 2.8.5 + Paging 3.5.1 + FTS4 |
-| DI · Network · Images | Koin 4.2.2 · OkHttp 5 · Coil 3.6.0 |
+| DI · Network · Images | Koin 4.2.2 · OkHttp 5 · Coil 3.6.2 |
 
 `minSdk 26`, `targetSdk 36`, `compileSdk 37`, `applicationId tv.own.owntv`.
 
@@ -248,7 +251,7 @@ If your language is already available, contribute interface translations across 
 
 <img src="extras/partner-logos/Weblate_logo.svg" alt="Weblate" width="200">
 
-OwnTV speaks 26 languages because people translate it on
+OwnTV speaks 29 languages because people translate it on
 [**Weblate**](https://weblate.org/), which hosts the project free of charge for libre software.
 Thank you to Weblate and to every translator who has given the app their language.
 

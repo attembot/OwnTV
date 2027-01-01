@@ -69,6 +69,9 @@ import androidx.compose.ui.input.key.Key
 import tv.own.owntv.core.customize.CustomizeKeys
 import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.ContentOrderEntity
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
+import tv.own.owntv.core.i18n.horizontalDirection
 import tv.own.owntv.features.categorylock.focusListAfterSheet
 import tv.own.owntv.features.categorylock.rememberListPinFocus
 import tv.own.owntv.features.customize.MoveToCategoryDialog
@@ -100,6 +103,8 @@ import tv.own.owntv.core.live.ProviderTags
 @Composable
 fun LiveScreen(
     onFullscreen: () -> Unit,
+    /** "Watch from start" on a programme that has been on: the shell follows "Play catch-up in…". */
+    onPlayCatchup: (ChannelEntity, tv.own.owntv.core.database.entity.EpgProgrammeEntity) -> Unit,
     onChildFocused: () -> Unit,
     modifier: Modifier = Modifier,
     previewEnabled: Boolean = true,
@@ -136,7 +141,6 @@ fun LiveScreen(
     val favoriteIds by vm.favoriteIds.collectAsStateWithLifecycle()
     val showChannelNumbers by vm.showChannelNumbers.collectAsStateWithLifecycle()
     val externalPlayerOn by vm.externalPlayerOn.collectAsStateWithLifecycle()
-    val catchupPlayer by vm.catchupPlayer.collectAsStateWithLifecycle()
     val previewChannel by vm.previewChannel.collectAsStateWithLifecycle()
     val previewCategoryName by vm.previewCategoryName.collectAsStateWithLifecycle()
     val previewArmed by vm.previewArmed.collectAsStateWithLifecycle()
@@ -232,6 +236,7 @@ fun LiveScreen(
     var railPaneFocused by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<ChannelEntity?>(null) }
     var matchingEpg by remember { mutableStateOf<ChannelEntity?>(null) }
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     var offsettingEpg by remember { mutableStateOf<ChannelEntity?>(null) }
     var catchupChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     // The channel the "Schedule recording…" dialog is open for (#2).
@@ -320,7 +325,7 @@ fun LiveScreen(
         val targetId = contextChannelId
         if (targetId == null) { runCatching { selFocus.requestFocus() }; return }
 
-        val idx = channels.itemSnapshotList.items.indexOfFirst { it.id == targetId }
+        val idx = channels.itemSnapshotList.indexOfFirst { it?.id == targetId }
         if (idx >= 0) {
             revealRow(idx)
             withFrameNanos { } // wait one frame so the row is laid out and contextFocus is attached
@@ -448,7 +453,7 @@ fun LiveScreen(
     LaunchedEffect(restoreFocus, channels.itemCount) {
         if (!restoreFocus || channels.itemCount == 0) return@LaunchedEffect
         val ch = previewChannel
-        val idx = if (ch != null) channels.itemSnapshotList.items.indexOfFirst { it.id == ch.id } else -1
+        val idx = if (ch != null) channels.itemSnapshotList.indexOfFirst { it?.id == ch.id } else -1
         if (idx >= 0) {
             revealRow(idx)
             delay(60)
@@ -523,7 +528,7 @@ fun LiveScreen(
         scope.launch {
             if (channels.itemCount > 0) {
                 val targetIdx = if (targetId != null) {
-                    channels.itemSnapshotList.items.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+                    channels.itemSnapshotList.indexOfFirst { it?.id == targetId }.takeIf { it >= 0 } ?: 0
                 } else 0
                 revealRow(targetIdx)
                 withFrameNanos { }
@@ -605,8 +610,8 @@ fun LiveScreen(
         val previewShown = if (separate) panelShares?.preview != 0 else stageWidths?.preview != 0
         val liveHints = listOf(
             stringResource(R.string.common_ok) to stringResource(R.string.content_key_watch),
-            "◀" to stringResource(R.string.content_category_browser_title),
-            "▶" to stringResource(R.string.content_programme_details),
+            HorizontalDirection.START.arrow(layoutDirection) to stringResource(R.string.content_category_browser_title),
+            HorizontalDirection.END.arrow(layoutDirection) to stringResource(R.string.content_programme_details),
             stringResource(R.string.content_key_hold_ok) to stringResource(R.string.content_key_options),
         )
         val gapCat = fx(26)
@@ -693,27 +698,28 @@ fun LiveScreen(
                         currentTargetIndex = {
                             val pc = previewChannel
                             if (pc != null) {
-                                val idx = channels.itemSnapshotList.items.indexOfFirst { it.id == pc.id }
+                                val idx = channels.itemSnapshotList.indexOfFirst { it?.id == pc.id }
                                 if (idx >= 0) idx else effectiveListState.firstVisibleItemIndex
                             } else {
                                 effectiveListState.firstVisibleItemIndex
                             }
                         },
                         onJumpToIndex = { idx ->
-                            val target = channels.itemSnapshotList.items.getOrNull(idx)?.id
                             scope.launch {
                                 runCatching { effectiveListState.scrollToItem(idx) }
                                 withFrameNanos { }
-                                if (target != null) {
-                                    val item = channels.itemSnapshotList.items.firstOrNull { it.id == target }
-                                    if (item != null) {
-                                        // The remembered channel is the focus target, so it moves with the jump;
-                                        // focus by row number, which holds whatever the row's other requesters are.
-                                        vm.onChannelFocused(item)
-                                        if (rememberLive) perCategoryChannelIds[selectedKey] = item.id
-                                        withFrameNanos { }
-                                        runCatching { rowFocus(idx).requestFocus() }
-                                    }
+                                // Its page may not be loaded yet; the scroll loads it. Wait up to about a second.
+                                var item = channels.itemSnapshotList.getOrNull(idx)
+                                repeat(60) {
+                                    if (item == null) { withFrameNanos { }; item = channels.itemSnapshotList.getOrNull(idx) }
+                                }
+                                if (item != null) {
+                                    // The remembered channel is the focus target, so it moves with the jump;
+                                    // focus by row number, which holds whatever the row's other requesters are.
+                                    vm.onChannelFocused(item)
+                                    if (rememberLive) perCategoryChannelIds[selectedKey] = item.id
+                                    withFrameNanos { }
+                                    runCatching { rowFocus(idx).requestFocus() }
                                 } else {
                                     runCatching { firstItemFocus.requestFocus() }
                                 }
@@ -751,8 +757,8 @@ fun LiveScreen(
                         placeholder = if (separate) stringResource(R.string.common_search) else stringResource(R.string.content_search_in, headerLabel),
                         // The design's share of the list width, but never more than the two tools leave:
                         // a narrow custom list shrinks the field, not "Guide view".
-                        modifier = Modifier
-                            .weight(1f, fill = false)
+                        modifier = Modifier.weight(1f, fill = false),
+                        fieldModifier = Modifier
                             .width(if (separate) listWidth * (230f / 620f) else listWidth * (456f / 846f))
                             .focusRequester(listSearchFocus)
                             // ◀ Categories from the search field too, as from the rows (not while typing — a search that found nothing here may be in another category).
@@ -846,20 +852,19 @@ fun LiveScreen(
                                         when (e.key) {
                                             // The remote's Menu key opens the same menu as holding OK.
                                             androidx.compose.ui.input.key.Key.Menu -> { contextChannel = channel; contextChannelId = channel.id; true }
-                                            // ◀ Categories: the sheet (Stage) or the column (Separate); pinned lists have none.
-                                            androidx.compose.ui.input.key.Key.DirectionLeft -> when {
-                                                lockedKey != null -> false
-                                                else -> { openCategories(); true }
-                                            }
-                                            // ▶ or the remote's Info key: this channel's Program details page.
-                                            androidx.compose.ui.input.key.Key.DirectionRight, androidx.compose.ui.input.key.Key.Info -> {
+                                            // End arrow (▶ LTR, ◀ RTL) or Info: this channel's Program details page.
+                                            androidx.compose.ui.input.key.Key.Info -> {
                                                 contextChannelId = channel.id; programmeDay = 0; programmeDetails = channel; true
                                             }
                                             // ▲/▼ step by row number, not by focus search: a held key outran the
                                             // lazy list at the edge or a page boundary and stopped.
                                             androidx.compose.ui.input.key.Key.DirectionDown -> (stepTarget ?: index).let { from -> from + 1 < channels.itemCount && run { stepTo(from + 1); true } }
                                             androidx.compose.ui.input.key.Key.DirectionUp -> (stepTarget ?: index).let { from -> from > 0 && run { stepTo(from - 1); true } }
-                                            else -> false
+                                            else -> when (e.key.horizontalDirection(layoutDirection)) {
+                                                HorizontalDirection.START -> if (lockedKey != null) false else { openCategories(); true }
+                                                HorizontalDirection.END -> { contextChannelId = channel.id; programmeDay = 0; programmeDetails = channel; true }
+                                                null -> false
+                                            }
                                         }
                                     },
                                     onFocus = {
@@ -871,7 +876,7 @@ fun LiveScreen(
                                             OkAction.PREVIEW -> vm.playPreview(channel)
                                             OkAction.WATCH -> {
                                                 vm.watchFullscreen(channel, channels.itemSnapshotList.items.filterNotNull())
-                                                if (!externalPlayerOn) onFullscreen()
+                                                if (!externalPlayerOn || channel.drmConfig != null) onFullscreen()
                                             }
                                         }
                                     },
@@ -954,8 +959,8 @@ fun LiveScreen(
             showNumber = showChannelNumbers,
             focusStartMs = null,
             startDay = programmeDay,
-            onWatch = { vm.watchFullscreen(ch, emptyList()); if (!externalPlayerOn) onFullscreen() },
-            onPlayFromStart = { p -> vm.playCatchupProgramme(ch, p); if (!externalPlayerOn) onFullscreen() },
+            onWatch = { vm.watchFullscreen(ch, emptyList()); if (!externalPlayerOn || ch.drmConfig != null) onFullscreen() },
+            onPlayFromStart = { p -> onPlayCatchup(ch, p) },
             onDismiss = { programmeDetails = null; scope.launch { restoreToContextRow() } },
         )
     }
@@ -969,7 +974,8 @@ fun LiveScreen(
             onJump = { offset ->
                 catchupChannel = null
                 vm.playCatchupAt(ch, offset)
-                if (!externalPlayerOn) onFullscreen()
+                // Always in the app, whatever plays live channels: the archive is OwnTV's own playback.
+                onFullscreen()
             },
             onDismiss = { catchupChannel = null },
         )
@@ -985,11 +991,8 @@ fun LiveScreen(
             canCatchup = true, // only reachable from the catch-up picker, which already gated on this
             isFavorite = favoriteIds.contains(ch.id),
             onToggleFavorite = { vm.toggleFavorite(ch) },
-            onWatch = { catchupDetail = null; vm.watchFullscreen(ch, emptyList()); if (!externalPlayerOn) onFullscreen() },
-            onPlayCatchup = { catchupDetail = null; vm.playCatchupProgramme(ch, prog); onFullscreen() },
-            // External: the archive went to another app, so don't mount the fullscreen player over it.
-            onPlayCatchupExternal = { catchupDetail = null; vm.playCatchupExternal(ch, prog) },
-            catchupPlayer = catchupPlayer,
+            onWatch = { catchupDetail = null; vm.watchFullscreen(ch, emptyList()); if (!externalPlayerOn || ch.drmConfig != null) onFullscreen() },
+            onPlayCatchup = { catchupDetail = null; onPlayCatchup(ch, prog) },
             onDismiss = { catchupDetail = null },
             compact = true,
         )
@@ -1086,7 +1089,7 @@ fun LiveScreen(
                 contextChannel = null
             },
             onRemoveFromHistory = { vm.removeFromHistory(ch.id); contextChannel = null },
-            onRemoveFromCategory = (selectedKey as? LiveKey.Custom)?.let { k -> { vm.removeFromCustomCategory(ch, k); contextChannel = null } },
+            onRemoveFromCategory = (selectedKey as? LiveKey.Custom)?.takeIf { vm.canRemoveFromCategory(ch, it) }?.let { k -> { vm.removeFromCustomCategory(ch, k); contextChannel = null } },
             onWatchInCorner = { pip.openCorner(ch); contextChannel = null },
             onDismiss = { contextChannel = null },
         )
@@ -1171,6 +1174,7 @@ fun LiveScreen(
             onHide = vm::hideCategory, onMove = vm::enterCategoryMoveMode, onRestore = vm::restoreCategory,
             onToggleLock = { lockVm.toggleLock(tv.own.owntv.core.model.MediaType.LIVE, it) },
             onSealedAction = { key, action -> lockVm.open(tv.own.owntv.core.model.MediaType.LIVE, key, action) },
+            linkTargets = moveTargets, onNewCategory = vm::createCustomCategory, onLinkFolder = vm::linkFolder,
             onClose = { contextCategory = null },
         )
     }
@@ -1230,7 +1234,7 @@ private fun ChannelContextMenu(
     onDismiss: () -> Unit,
 ) {
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    LaunchedEffect(Unit) { tv.own.owntv.ui.components.requestFocusRetrying(focus) }
     androidx.activity.compose.BackHandler { onDismiss() }
     val catchupValue = channel.catchupDays.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.settings_epg_guide_days_value, it, it) }
     val matchValue = if (epgMatchManual) stringResource(R.string.settings_manual) else stringResource(R.string.settings_auto)
@@ -1275,7 +1279,7 @@ private fun ChannelContextMenu(
         stringResource(R.string.content_menu_group_guide_data),
         stringResource(R.string.content_menu_group_organise),
         stringResource(R.string.content_menu_group_details),
-    ).map { it.uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale) }
+    ).map { it.uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]) }
     tv.own.owntv.ui.components.OwnTVPopup(onDismissRequest = onDismiss, stageLayout = true) {
         BoxWithConstraints(
             Modifier.fillMaxSize().background(tv.own.owntv.ui.theme.StageColors.Scrim).longPressMenuGuard(),
@@ -1440,6 +1444,7 @@ internal fun EpgMatchDialog(
     onClear: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val epgMatchLayoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
     var query by remember { mutableStateOf("") }
     val results by androidx.compose.runtime.produceState<List<tv.own.owntv.core.epg.GuideCandidate>?>(initialValue = null, query) {
         kotlinx.coroutines.delay(250)
@@ -1481,7 +1486,8 @@ internal fun EpgMatchDialog(
                 tv.own.owntv.ui.stage.StageSearchField(
                     query = query, onQueryChange = { query = it },
                     placeholder = stringResource(R.string.content_search_guide_channels).trimEnd('…'),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.mpx).focusRequester(searchFocus),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.mpx),
+                    fieldModifier = Modifier.focusRequester(searchFocus),
                 )
                 Spacer(Modifier.height(12.mpx))
                 val list = results
@@ -1494,7 +1500,7 @@ internal fun EpgMatchDialog(
                     )
                     else -> LazyColumn(
                         Modifier.fillMaxWidth().height(400.mpx).onPreviewKeyEvent { e ->
-                            if (e.key == Key.DirectionRight) {
+                            if (e.key.horizontalDirection(epgMatchLayoutDirection) == HorizontalDirection.END) {
                                 if (e.type == KeyEventType.KeyDown) runCatching { buttonsFocus.requestFocus() }
                                 true
                             } else {
@@ -1546,7 +1552,7 @@ internal fun EpgOffsetDialog(
 ) {
     var minutes by remember { mutableIntStateOf(currentMinutes ?: globalMinutes) }
     val valueFocus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { kotlinx.coroutines.delay(60); runCatching { valueFocus.requestFocus() } }
+    LaunchedEffect(Unit) { tv.own.owntv.ui.components.requestFocusRetrying(valueFocus) }
     tv.own.owntv.ui.stage.StagePopup(
         onDismiss = onDismiss,
         title = stringResource(R.string.content_epg_time_offset),

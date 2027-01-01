@@ -35,7 +35,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import tv.own.owntv.R
 import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.features.multiview.CornerPlayback
@@ -54,9 +59,17 @@ private const val CORNER_RECONNECT_NOTICE_AFTER_MS = 10_000L
  * preview pane and every Multiview tile — capped like a background tile. [tuner] is wired by the shell
  * to `LiveViewModel.tuneTile`, so a Stalker channel, a channel with its own headers or DRM, and a
  * playlist with a custom User-Agent all play in the corner exactly as they do full screen.
+ *
+ * Tuning suspends (a link may have to be minted first), so it runs in one job, as a Multiview tile's does:
+ * closing or retuning the corner calls off a channel that has not started yet.
  */
 class LiveCornerPlayback(val engine: LivePreviewEngine) : CornerPlayback {
-    var tuner: (LivePreviewEngine, ChannelEntity, Boolean) -> Unit = { _, _, _ -> }
+    /** `muted` is asked when the stream starts, because the sound can move while it is opening. */
+    var tuner: suspend (LivePreviewEngine, ChannelEntity, muted: () -> Boolean) -> Unit = { _, _, _ -> }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var tuneJob: Job? = null
+    private var muted = true
 
     init {
         // The pool's rules for a tile, which the corner is: muted until given the sound, capped, and
@@ -68,9 +81,21 @@ class LiveCornerPlayback(val engine: LivePreviewEngine) : CornerPlayback {
     }
 
     override val isErrored: Boolean get() = engine.state.value == LivePreviewEngine.State.ERROR
-    override fun tune(channel: ChannelEntity, muted: Boolean) = tuner(engine, channel, muted)
-    override fun setMuted(muted: Boolean) = engine.setMuted(muted)
-    override fun stop() = engine.stop()
+    override fun tune(channel: ChannelEntity, muted: Boolean) {
+        this.muted = muted
+        tuneJob?.cancel()
+        tuneJob = scope.launch { tuner(engine, channel) { this@LiveCornerPlayback.muted } }
+    }
+
+    override fun setMuted(muted: Boolean) {
+        this.muted = muted
+        engine.setMuted(muted)
+    }
+
+    override fun stop() {
+        tuneJob?.cancel()
+        engine.stop()
+    }
 }
 
 /**

@@ -39,6 +39,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -194,6 +195,13 @@ private fun TrailerPlayerContent(videoKey: String, title: String?, onExit: () ->
         onDispose { player = null; runCatching { playerView.release() } }
     }
 
+    // Tell the player when the app is hidden: whether a WebView goes quiet by itself differs per box.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        lifecycle.addObserver(playerView)
+        onDispose { lifecycle.removeObserver(playerView) }
+    }
+
     // Every key shows the HUD; ◀ ▶ seek ±10 s (physical by design: left rewinds in every locale).
     // The play button is the only focus target, so ▲ ▼ are swallowed rather than searched.
     val onKey: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = onKey@{ e ->
@@ -244,7 +252,7 @@ private fun TrailerPlayerContent(videoKey: String, title: String?, onExit: () ->
             ) {
                 Column(Modifier.padding(start = fx(84), top = 56.mpx, end = fx(84))) {
                     Text(
-                        stringResource(R.string.home_trending_trailer).uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale),
+                        stringResource(R.string.home_trending_trailer).uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]),
                         style = stageText(15, 800, 0.12.em), color = stageAccent.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     if (!title.isNullOrBlank()) {
@@ -321,7 +329,7 @@ private fun TrailerBlockedDialog(onOpen: () -> Unit, onCancel: () -> Unit) {
         ) {
             Column(Modifier.width(720.mpx).stageGlass(30.mpx, overContent = true).padding(horizontal = 36.mpx, vertical = 32.mpx)) {
                 Text(
-                    stringResource(R.string.home_trending_trailer).uppercase(androidx.compose.ui.text.intl.Locale.current.platformLocale),
+                    stringResource(R.string.home_trending_trailer).uppercase(androidx.compose.ui.platform.LocalConfiguration.current.locales[0]),
                     style = stageText(14, 800, 0.12.em), color = stageAccent.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(

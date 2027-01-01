@@ -15,10 +15,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -33,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.tv.material3.Text
@@ -40,7 +39,6 @@ import tv.own.owntv.R
 import tv.own.owntv.core.model.RecordingStatus
 import tv.own.owntv.core.database.entity.RecordingEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
-import tv.own.owntv.core.settings.SettingsRepository
 import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.components.longPressMenuGuard
 import tv.own.owntv.ui.format.rememberSystemTimeFormatter
@@ -100,7 +98,9 @@ internal fun ProgrammeStripCanvas(
     // Clipped at the timeline's left edge only, so a focused cell's glow still spills up and down.
     Canvas(Modifier.fillMaxSize()) {
         val scrollPx = scrollPx()
-        clipRect(left = 0f, top = -size.height, right = size.width + 40 * px, bottom = size.height * 2) {
+        // Past the right edge lies the screen's margin, or the channel column in a right-to-left language.
+        val pastRight = if (layoutDirection == LayoutDirection.Rtl) 0f else 40 * px
+        clipRect(left = 0f, top = -size.height, right = size.width + pastRight, bottom = size.height * 2) {
         // The focused cell's ring. In light the focus colour is the accent, the cell's own fill, so the
         // ring stands off it with a page-coloured gap first (`.mine.light .gcell.f`: 2.5 page + 2.5 accent).
         fun focusRing(x0: Float, w: Float, h: Float, r: CornerRadius) {
@@ -203,10 +203,6 @@ internal fun ProgrammeDetailDialog(
     onWatch: () -> Unit,
     onPlayCatchup: () -> Unit,
     onDismiss: () -> Unit,
-    // Where "Watch from start" sends the archive. ASK shows a chooser popup on top of this dialog;
-    // INTERNAL/EXTERNAL go straight there. Defaulted so non-catch-up callers can ignore it.
-    catchupPlayer: SettingsRepository.CatchupPlayer = SettingsRepository.CatchupPlayer.INTERNAL,
-    onPlayCatchupExternal: () -> Unit = {},
     // Denser variant for the Live TV catch-up picker, which opens this on top of an already-small
     // popup chain — full-size chrome dwarfed the picker it came from. Guide keeps the roomy layout.
     compact: Boolean = false,
@@ -234,15 +230,6 @@ internal fun ProgrammeDetailDialog(
     }
     val fr = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
-    // "Always ask" → a second, small popup asking which player takes the archive.
-    var showPlayerChooser by remember { mutableStateOf(false) }
-    if (showPlayerChooser) {
-        CatchupPlayerChooser(
-            onInternal = { showPlayerChooser = false; onPlayCatchup() },
-            onExternal = { showPlayerChooser = false; onPlayCatchupExternal() },
-            onDismiss = { showPlayerChooser = false },
-        )
-    }
     tv.own.owntv.ui.stage.StagePopup(
         onDismiss = onDismiss,
         eyebrow = channelName.uppercase(),
@@ -278,14 +265,7 @@ internal fun ProgrammeDetailDialog(
                 ) {
                     // Catch-up channels: replay this programme from its start (seekable archive playback).
                     if (canCatchup) {
-                        val startCatchup = {
-                            when (catchupPlayer) {
-                                SettingsRepository.CatchupPlayer.ASK -> showPlayerChooser = true
-                                SettingsRepository.CatchupPlayer.INTERNAL -> onPlayCatchup()
-                                SettingsRepository.CatchupPlayer.EXTERNAL -> onPlayCatchupExternal()
-                            }
-                        }
-                        tv.own.owntv.ui.stage.StagePopupButton(stringResource(R.string.content_epg_watch_start), onClick = startCatchup, modifier = Modifier.focusRequester(fr), icon = OwnTVIcon.PLAY, compact = compact)
+                        tv.own.owntv.ui.stage.StagePopupButton(stringResource(R.string.content_epg_watch_start), onClick = onPlayCatchup, modifier = Modifier.focusRequester(fr), icon = OwnTVIcon.PLAY, compact = compact)
                         tv.own.owntv.ui.stage.StagePopupButton(stringResource(R.string.content_epg_watch_channel), onClick = onWatch, primary = false, compact = compact)
                     } else {
                         tv.own.owntv.ui.stage.StagePopupButton(stringResource(R.string.content_epg_watch_channel), onClick = onWatch, modifier = Modifier.focusRequester(fr), icon = OwnTVIcon.PLAY, compact = compact)
@@ -350,8 +330,8 @@ internal fun ProgrammeDetailDialog(
     }
 }
 
-/** The "Always ask" chooser: which player takes this catch-up archive. Deliberately tiny — it sits on
- *  top of the programme dialog, so it only asks the one question and gets out of the way. */
+/** The "Always ask" chooser: which player takes this catch-up archive. Deliberately tiny — it opens
+ *  over whatever the programme was picked on, so it only asks the one question and gets out of the way. */
 @Composable
 internal fun CatchupPlayerChooser(
     onInternal: () -> Unit,

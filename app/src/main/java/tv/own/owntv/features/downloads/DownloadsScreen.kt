@@ -73,6 +73,7 @@ import tv.own.owntv.core.model.DownloadStatus
 import tv.own.owntv.core.model.RecordingStatus
 import tv.own.owntv.core.storage.MediaFolders
 import tv.own.owntv.core.storage.StorageAccess
+import tv.own.owntv.features.epg.programmeFacts
 import tv.own.owntv.features.epg.guideDayLabel
 import tv.own.owntv.features.epg.localMidnight
 import tv.own.owntv.features.live.edgeScrollSpec
@@ -129,13 +130,10 @@ fun DownloadsScreen(
     val details by vm.details.collectAsStateWithLifecycle()
     val active by vm.active.collectAsStateWithLifecycle()
     val lastPlayedId by vm.lastPlayedId.collectAsStateWithLifecycle()
-    // Never mount the in-app player (it spins up mpv) when playback is handed to an external app.
-    val externalPlayerOn by vm.externalPlayerOn.collectAsStateWithLifecycle()
     val localStorage by vm.storage.collectAsStateWithLifecycle()
     val downloadRoot by vm.downloadRoot.collectAsStateWithLifecycle()
     val recordings by recVm.rows.collectAsStateWithLifecycle()
     val seriesRules by recVm.seriesRules.collectAsStateWithLifecycle()
-    val recExternal by recVm.externalPlayerOn.collectAsStateWithLifecycle()
     val recMissing by recVm.missingFiles.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -187,7 +185,7 @@ fun DownloadsScreen(
     // Returning from the player: back on the download that was played.
     LaunchedEffect(restoreFocus, listIds.size) {
         if (!restoreFocus || listIds.isEmpty()) return@LaunchedEffect
-        val id = lastPlayedId ?: recVm.lastPlayedId.value
+        val id = if (tab == DownloadsTab.RECORDINGS) recVm.lastPlayedId.value else lastPlayedId
         withFrameNanos { }
         if (id != null && id in listIds) focusRow(id) else entry()
         onRestored()
@@ -368,7 +366,7 @@ fun DownloadsScreen(
                                 seriesRules = seriesRules,
                                 focusOf = ::focusOf,
                                 onFocused = rowFocused,
-                                onPlay = { r -> recVm.play(r); if (!recExternal) onFullscreen() else wentExternal() },
+                                onPlay = { r -> recVm.play(r, onFullscreen, wentExternal) },
                                 onStop = { r -> recVm.stop(r) },
                                 onCancel = { r -> acted(r.id); recVm.cancel(r) },
                                 onRetry = { r -> recVm.retry(r) },
@@ -387,13 +385,13 @@ fun DownloadsScreen(
                                     remote = serverFile && !finished, server = serverFile && finished) { vm.delete(d) }
                             }
                             downloadGroup(R.string.content_downloads_group_downloading, downloading, first = true) { d ->
-                                DownloadItem(d, details[d.id], active?.takeIf { it.id == d.id }, downloading, vm, onFullscreen, externalPlayerOn, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
+                                DownloadItem(d, details[d.id], active?.takeIf { it.id == d.id }, downloading, vm, onFullscreen, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
                             }
                             downloadGroup(R.string.content_downloads_group_on_tv, onTv, first = downloading.isEmpty()) { d ->
-                                DownloadItem(d, details[d.id], null, downloading, vm, onFullscreen, externalPlayerOn, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
+                                DownloadItem(d, details[d.id], null, downloading, vm, onFullscreen, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
                             }
                             downloadGroup(R.string.download_servers, onServer, first = downloading.isEmpty() && onTv.isEmpty()) { d ->
-                                DownloadItem(d, details[d.id], null, downloading, vm, onFullscreen, externalPlayerOn, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
+                                DownloadItem(d, details[d.id], null, downloading, vm, onFullscreen, focusOf(d.id), askDelete, rowFocused, wentExternal, gone = d.filePath in missing)
                             }
                         }
                     }
@@ -403,6 +401,7 @@ fun DownloadsScreen(
 
         RecordingsCard(
             recordings = recordings, recorded = recorded, onOpenGuide = onOpenGuide,
+            focused = if (tab == DownloadsTab.RECORDINGS && listFocused) recordings.firstOrNull { it.id == lastFocusedId } else null,
             modifier = Modifier.padding(start = fx(1330), top = 236.mpx + warnShift).width(fx(526)),
         )
     }
@@ -414,6 +413,16 @@ fun DownloadsScreen(
             mode = BrowseMode.FOLDER,
             onPick = { vm.setDownloadRoot(it.absolutePath); showFolderPicker = false },
             onDismiss = { showFolderPicker = false },
+        )
+    }
+    // A folder that was refused, or replaced by the app's own on that drive, is said at once.
+    val pickedFolder by vm.pickedFolder.collectAsStateWithLifecycle()
+    pickedFolder?.message?.let { message ->
+        val folder = downloadRoot.takeIf { pickedFolder == tv.own.owntv.core.storage.PickedFolder.APP_FOLDER }
+        tv.own.owntv.ui.stage.StageNotice(
+            title = stringResource(R.string.settings_download_folder),
+            body = stringResource(message).let { if (folder == null) it else it + '\n' + folder },
+            onDismiss = vm::folderNoticeRead,
         )
     }
     confirmDelete?.let { p ->
@@ -478,7 +487,6 @@ private fun DownloadItem(
     queue: List<DownloadEntity>,
     vm: DownloadsViewModel,
     onFullscreen: () -> Unit,
-    externalPlayerOn: Boolean,
     focus: FocusRequester,
     onDelete: (DownloadEntity) -> Unit,
     onFocused: (Long) -> Unit,
@@ -503,10 +511,7 @@ private fun DownloadItem(
         focus = focus,
         actions = actions,
         // OK plays a finished download; on any other row it steps to the row's first action.
-        onClick = if (d.status == DownloadStatus.COMPLETED && !gone && !server) ({
-            vm.play(d)
-            if (!externalPlayerOn || tv.own.owntv.core.jellyfin.isJellyfinCatalogItem(d.streamUrl)) onFullscreen() else wentExternal()
-        }) else null,
+        onClick = if (d.status == DownloadStatus.COMPLETED && !gone && !server) ({ vm.play(d, onFullscreen, wentExternal) }) else null,
         art = {
             if (!info?.artUrl.isNullOrBlank() || !d.posterUrl.isNullOrBlank()) {
                 AsyncImage(model = info?.artUrl ?: d.posterUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -682,7 +687,13 @@ internal fun StageDownloadRow(
  * how many there are), how to record, Open TV Guide, and under a divider the next scheduled recording.
  */
 @Composable
-private fun RecordingsCard(recordings: List<RecordingEntity>, recorded: Int, onOpenGuide: () -> Unit, modifier: Modifier = Modifier) {
+private fun RecordingsCard(
+    recordings: List<RecordingEntity>,
+    recorded: Int,
+    onOpenGuide: () -> Unit,
+    focused: RecordingEntity?,
+    modifier: Modifier = Modifier,
+) {
     val accent = stageAccent.accent
     val next = remember(recordings) { recordings.filter { it.status == RecordingStatus.SCHEDULED }.minByOrNull { it.programmeStartMs } }
     Column(modifier.stageGlass(30.mpx).padding(30.mpx)) {
@@ -699,7 +710,29 @@ private fun RecordingsCard(recordings: List<RecordingEntity>, recorded: Int, onO
             text = stringResource(R.string.recording_open_guide), onClick = onOpenGuide, icon = OwnTVIcon.EPG,
             height = 58.mpx, textSize = 20, modifier = Modifier.padding(top = 22.mpx),
         )
-        if (next != null) {
+        val details = focused?.details
+        val length = details?.lengthMin?.let { stringResource(R.string.player_duration_minutes, it) }
+        val facts = details?.let { it.categoryList + programmeFacts(it, length) }.orEmpty()
+        val description = focused?.description?.takeIf { it.isNotBlank() }
+        if (focused != null && (facts.isNotEmpty() || description != null)) {
+            Text(
+                focused.title, style = stageText(30, 800), color = StageColors.Text,
+                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 28.mpx),
+            )
+            if (facts.isNotEmpty()) {
+                Text(
+                    facts.joinToString(stringResource(R.string.content_epg_bits_separator)),
+                    style = stageText(16, 600), color = StageColors.Muted, modifier = Modifier.padding(top = 6.mpx),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (description != null) {
+                Text(
+                    description, style = stageText(18, 400).copy(lineHeight = (18 * 1.55f).mpxSp),
+                    color = StageColors.ItemText, modifier = Modifier.padding(top = 12.mpx), maxLines = 10, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        } else if (next != null) {
             Box(Modifier.padding(top = 28.mpx, bottom = 22.mpx).fillMaxWidth().height(1.mpx).background(StageColors.Ink.copy(alpha = 0.1f)))
             Row(horizontalArrangement = Arrangement.spacedBy(10.mpx), verticalAlignment = Alignment.CenterVertically) {
                 tv.own.owntv.ui.components.OwnTVIcon(OwnTVIcon.CLOCK, StageColors.Muted, Modifier.size(18.mpx))

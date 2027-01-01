@@ -29,10 +29,15 @@ plugins {
     alias(libs.plugins.baselineprofile)
 }
 
+// Kotlin 2.5 reports every unused runCatching result; here dropping it is always meant.
+kotlin {
+    compilerOptions { freeCompilerArgs.add("-Xreturn-value-checker=disable") }
+}
+
 android {
     namespace = "tv.own.owntv"
     compileSdk {
-        version = release(37)
+        version = release(37) { minorApiLevel = 1 }
     }
 
     // Signing credentials AND local-only build switches, kept in a standalone properties file OUTSIDE
@@ -56,7 +61,8 @@ android {
         // About screen and the updater dialog say when the build was cut instead of leaving a
         // meaningless 99.x to decode. A same-day rebuild appends an ordinal: v2026.08.17.1.
         // The matching versionCode is YYYYMMDD * 10 + that ordinal (2026-08-17 -> 202608170), which
-        // is monotonic by construction, leaves room for ten builds a day, and stays an Int well past
+        // is monotonic by construction, leaves room for five builds a day (ordinal + 5 is the go-back build
+        // of the release before), and stays an Int well past
         // year 2099 (209912319). It is also far above the old 99.x codes (v99.5.0 was 990500), so a
         // dated APK installs straight over an already-installed 99.x fork.
         //

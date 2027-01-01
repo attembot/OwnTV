@@ -116,6 +116,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemContentType
 import androidx.paging.compose.itemKey
@@ -131,6 +132,9 @@ import tv.own.owntv.core.customize.CustomizeKeys
 import tv.own.owntv.core.database.entity.ContentOrderEntity
 import tv.own.owntv.core.database.entity.EpisodeEntity
 import tv.own.owntv.core.database.entity.SeriesEntity
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
+import tv.own.owntv.core.i18n.horizontalDirection
 import tv.own.owntv.features.customize.MoveToCategoryDialog
 import tv.own.owntv.ui.components.TextInputDialog
 import tv.own.owntv.features.live.displayLabel
@@ -297,6 +301,8 @@ private fun SeriesGrid(
     var contextSeriesIndex by remember { mutableIntStateOf(-1) }
     val contextFocus = remember { androidx.compose.ui.focus.FocusRequester() }
 
+    val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
     val selectedIndex = railItems.indexOfFirst { it.key == selectedKey }.coerceAtLeast(0)
     val selectedItem = railItems.getOrNull(selectedIndex)
     val selectedLabel = selectedItem?.displayLabel(R.string.content_category_all_series) ?: stringResource(R.string.content_category_all_series)
@@ -438,20 +444,21 @@ private fun SeriesGrid(
 
         val targetId = contextSeriesId
         if (targetId == null) { contextSeriesIndex = -1; return@LaunchedEffect }
-        val items = series.itemSnapshotList.items
-        val idx = items.indexOfFirst { it.id == targetId }
+        // By position, placeholders included: `items` drops pages not loaded yet and shifts the index.
+        val items = series.itemSnapshotList
+        val idx = items.indexOfFirst { it?.id == targetId }
         if (idx >= 0) {
             scrollToIndex(idx)
             withFrameNanos { }
             runCatching { contextFocus.requestFocus() }
         } else {
             withFrameNanos { }
-            val settled = series.itemSnapshotList.items.filterNotNull()
+            val settled = series.itemSnapshotList.items
             if (settled.isEmpty()) {
                 runCatching { firstItemFocus.requestFocus() }
             } else {
-                val neighbor = settled.getOrNull(contextSeriesIndex.coerceAtLeast(0)) ?: settled.last()
-                val neighborIdx = items.indexOfFirst { it.id == neighbor.id }.coerceAtLeast(0)
+                val neighbor = series.itemSnapshotList.getOrNull(contextSeriesIndex.coerceAtLeast(0)) ?: settled.last()
+                val neighborIdx = items.indexOfFirst { it?.id == neighbor.id }.coerceAtLeast(0)
                 scrollToIndex(neighborIdx)
                 contextSeriesId = neighbor.id
                 withFrameNanos { }
@@ -463,16 +470,17 @@ private fun SeriesGrid(
 
     // The show the cursor was on: after a long-press it carries contextFocus instead of gridSelFocus
     // (gridFocusTarget prefers it), so both are tried before the first show (fix playbook 6).
-    fun focusCurrentTitle(): Boolean =
+    fun focusSameTitle(): Boolean =
         runCatching { gridSelFocus.requestFocus() }.getOrDefault(false) ||
-            runCatching { contextFocus.requestFocus() }.getOrDefault(false) ||
-            runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
+            runCatching { contextFocus.requestFocus() }.getOrDefault(false)
+    fun focusCurrentTitle(): Boolean =
+        focusSameTitle() || runCatching { firstItemFocus.requestFocus() }.getOrDefault(false)
     // From the categories to the shows: the remembered one, else the first; a locked one's Enter PIN button; else the search field.
     fun focusTitles() {
         val targetId = if (rememberSeries) perCategorySeriesIds[selectedKey] ?: selectedSeries?.id else selectedSeries?.id
         scope.launch {
             if (series.itemCount > 0) {
-                val targetIdx = targetId?.let { id -> series.itemSnapshotList.items.indexOfFirst { it.id == id }.takeIf { it >= 0 } } ?: 0
+                val targetIdx = targetId?.let { id -> series.itemSnapshotList.indexOfFirst { it?.id == id }.takeIf { it >= 0 } } ?: 0
                 scrollToIndex(targetIdx)
                 withFrameNanos { }
                 // A category just picked is still loading: the first attempt can land on a title of the
@@ -510,8 +518,9 @@ private fun SeriesGrid(
     val (categoryEntries, groupsHeading) = vodCategoryEntries(railItems, railCounts, playlistMarks, series = true)
     val headerLabel = if (selectedItem?.key is LiveKey.Folder || selectedItem?.key is LiveKey.Custom) ProviderTags.parse(selectedLabel).name else selectedLabel
 
+    // Never the first title as a stand-in here: focused, it would become the remembered one.
     // Back closes the sheet: one level out, to the current show (or the list's way in when a lock emptied it).
-    BackHandler(enabled = categoriesOpen) { categoriesOpen = false; focusListAfterSheet(scope, ::focusCurrentTitle, { gridPaneFocused }, ::focusTitles) }
+    BackHandler(enabled = categoriesOpen) { categoriesOpen = false; focusListAfterSheet(scope, ::focusSameTitle, { gridPaneFocused }, ::focusTitles) }
     LaunchedEffect(categoriesOpen) {
         if (categoriesOpen) { withFrameNanos { }; runCatching { railFocus.requestFocus() } }
         // However the sheet closed (Back, a pick, ◀ to the rail), the next one starts fresh.
@@ -577,7 +586,7 @@ private fun SeriesGrid(
             lastIndex = { series.itemCount - 1 },
             currentTargetIndex = {
                 val sel = selectedSeries
-                val idx = if (sel != null) series.itemSnapshotList.items.indexOfFirst { it.id == sel.id } else -1
+                val idx = if (sel != null) series.itemSnapshotList.indexOfFirst { it?.id == sel.id } else -1
                 if (idx >= 0) idx
                 else if (usesList) effectiveListState.firstVisibleItemIndex
                 else effectiveGridState.firstVisibleItemIndex
@@ -586,9 +595,13 @@ private fun SeriesGrid(
                 // Scroll the target into view, then set it as the selected show so selFocus binds to it
                 // (gridFocusTarget keys on selectedSeries.id), and request focus after one frame.
                 scope.launch {
-                    val item = series.itemSnapshotList.items.getOrNull(idx)
                     scrollToIndex(idx)
                     withFrameNanos { }
+                    // Its page may not be loaded yet; the scroll loads it. Wait up to about a second.
+                    var item = series.itemSnapshotList.getOrNull(idx)
+                    repeat(60) {
+                        if (item == null) { withFrameNanos { }; item = series.itemSnapshotList.getOrNull(idx) }
+                    }
                     if (item != null) {
                         // The remembered show is the focus target, so it must move with the jump.
                         onShowFocus(item)
@@ -610,10 +623,12 @@ private fun SeriesGrid(
         .focusProperties {
             onExit = {
                 when (requestedFocusDirection) {
-                    // Cinematic's first column opens the sheet itself; in Separate, ◀ out of the first
-                    // column reaches the category column. Nothing lies to the right.
-                    androidx.compose.ui.focus.FocusDirection.Left -> if (cinematic) cancelFocusChange()
-                    androidx.compose.ui.focus.FocusDirection.Right -> cancelFocusChange()
+                    // Cinematic's first column opens the sheet itself; in Separate, start out of the first
+                    // column reaches the category column. Nothing lies past the end edge.
+                    androidx.compose.ui.focus.FocusDirection.Left, androidx.compose.ui.focus.FocusDirection.Right -> {
+                        val toStart = (requestedFocusDirection == androidx.compose.ui.focus.FocusDirection.Left) != isRtl
+                        if (cinematic || !toStart) cancelFocusChange()
+                    }
                     // Pinned (More) keeps Up for its tabs.
                     androidx.compose.ui.focus.FocusDirection.Up, androidx.compose.ui.focus.FocusDirection.Down ->
                         if (lockedKey == null) cancelFocusChange()
@@ -631,7 +646,9 @@ private fun SeriesGrid(
     val listPin = tv.own.owntv.features.categorylock.rememberListPinFocus(series.itemCount, firstItemFocus, { scrollToIndex(0) }) { focusTitles() }
     val sealed = selectedItem?.sealed == true
     val onEnterPin: () -> Unit = { selectedItem?.let { listPin.askedFromList(); lockVm.open(tv.own.owntv.core.model.MediaType.SERIES, it.key) } }
-    val emptyText = if (sealed) stringResource(R.string.content_category_locked_placeholder) else if (searchQuery.isNotBlank()) stringResource(R.string.content_no_series_found, searchQuery.trim()) else stringResource(R.string.content_no_series_here)
+    // Blank while the first page loads: "nothing here" would be untrue for that moment.
+    val emptyText = if (sealed) stringResource(R.string.content_category_locked_placeholder) else if (series.loadState.refresh is LoadState.Loading) ""
+        else if (searchQuery.isNotBlank()) stringResource(R.string.content_no_series_found, searchQuery.trim()) else stringResource(R.string.content_no_series_here)
 
     BoxWithConstraints(
         modifier = modifier
@@ -663,13 +680,14 @@ private fun SeriesGrid(
                         StageSearchField(
                             query = searchQuery, onQueryChange = vm::setSearchQuery,
                             placeholder = stringResource(R.string.content_search_in, headerLabel),
-                            modifier = Modifier.width(440.mpx).focusRequester(listSearchFocus).then(searchLeft),
+                            modifier = Modifier.width(440.mpx),
+                            fieldModifier = Modifier.focusRequester(listSearchFocus).then(searchLeft),
                             onEditingChange = { searchEditing = it },
                         )
                         VodSortTool(sortMode, selectedKey.hasFixedOrder, Modifier.focusRequester(sortFocus)) { sortOpen = true }
                         StageTool(text = stringResource(R.string.content_category_browser_title), icon = OwnTVIcon.LIST, onClick = { categoriesOpen = true })
                         Spacer(Modifier.weight(1f))
-                        StageKeyHints(listOf(playHint, optionsHint, "◀" to stringResource(R.string.content_category_browser_title)))
+                        StageKeyHints(listOf(playHint, optionsHint, HorizontalDirection.START.arrow(layoutDirection) to stringResource(R.string.content_category_browser_title)))
                     }
                     if (series.itemCount == 0) {
                         tv.own.owntv.features.categorylock.CategoryEmptyState(emptyText, sealed, onEnterPin, firstItemFocus, Modifier.padding(start = fx(84), top = 60.mpx), onNavigateLeft = { openCategories() })
@@ -712,9 +730,8 @@ private fun SeriesGrid(
                                                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                                 when (e.key) {
                                                     Key.Menu -> { openMenu(show, index); true }
-                                                    // ◀ from the first column opens the categories.
-                                                    Key.DirectionLeft -> index % columns == 0 && run { categoriesOpen = true; true }
-                                                    else -> false
+                                                    // Start arrow (◀ LTR, ▶ RTL) from the first column opens the categories.
+                                                    else -> e.key.horizontalDirection(layoutDirection) == HorizontalDirection.START && index % columns == 0 && run { categoriesOpen = true; true }
                                                 }
                                             },
                                     ) { VodPosterArt(posterOf(show), OwnTVIcon.SERIES) }
@@ -773,7 +790,8 @@ private fun SeriesGrid(
                     StageSearchField(
                         query = searchQuery, onQueryChange = vm::setSearchQuery,
                         placeholder = stringResource(R.string.content_search_in, headerLabel),
-                        modifier = Modifier.weight(1f).focusRequester(listSearchFocus).then(searchLeft),
+                        modifier = Modifier.weight(1f),
+                        fieldModifier = Modifier.focusRequester(listSearchFocus).then(searchLeft),
                         onEditingChange = { searchEditing = it },
                     )
                     if (selectedKey.hasFixedOrder) {
@@ -833,11 +851,10 @@ private fun SeriesGrid(
                                             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                             when (e.key) {
                                                 Key.Menu -> { openMenu(show, index); true }
-                                                Key.DirectionLeft -> !locked && run { runCatching { railFocus.requestFocus() }; true }
                                                 // Step by row number: a held key outran the paged list and stopped (playbook 2).
                                                 Key.DirectionDown -> (stepper.target ?: index).let { from -> from + 1 < series.itemCount && run { stepper.stepTo(from + 1); true } }
                                                 Key.DirectionUp -> (stepper.target ?: index).let { from -> from > 0 && run { stepper.stepTo(from - 1); true } }
-                                                else -> false
+                                                else -> e.key.horizontalDirection(layoutDirection) == HorizontalDirection.START && !locked && run { runCatching { railFocus.requestFocus() }; true }
                                             }
                                         },
                                 )
@@ -1127,6 +1144,7 @@ private fun SeriesGrid(
             onHide = vm::hideCategory, onMove = vm::enterCategoryMoveMode, onRestore = vm::restoreCategory,
             onToggleLock = { lockVm.toggleLock(tv.own.owntv.core.model.MediaType.SERIES, it) },
             onSealedAction = { key, action -> lockVm.open(tv.own.owntv.core.model.MediaType.SERIES, key, action) },
+            linkTargets = moveTargets, onNewCategory = vm::createCustomCategory, onLinkFolder = vm::linkFolder,
             onClose = { contextCategory = null },
         )
     }
@@ -1384,8 +1402,14 @@ private fun EpisodeView(
     }
 
     // Returning from fullscreen: scroll to and focus the episode you were watching.
-    LaunchedEffect(restoreFocus, visibleEpisodes.size) {
+    LaunchedEffect(restoreFocus, visibleEpisodes.size, activeSeason) {
         if (!restoreFocus) return@LaunchedEffect
+        // The player goes from one season into the next: show the season it stopped in.
+        episodes.firstOrNull { it.id == lastPlayedId }?.seasonNumber?.takeIf { it != activeSeason }?.let {
+            vm.selectSeason(it)
+            return@LaunchedEffect
+        }
+        delay(40) // after a season change's own scroll to the top
         val idx = lastPlayedId?.let { id -> visibleEpisodes.indexOfFirst { it.id == id } } ?: -1
         if (idx >= 0) {
             runCatching { scrollEpisodes(idx) }
@@ -1788,7 +1812,7 @@ private fun EpisodeView(
     if (showSorting) {
         val focus = remember { FocusRequester() }
         LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-        val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
+        val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
         val choices = listOf(stringResource(R.string.content_oldest_first), stringResource(R.string.content_newest_first))
         tv.own.owntv.features.epg.GuideMenuHost(
             x = 1380f, top = 330.mpx, width = 480.mpx,

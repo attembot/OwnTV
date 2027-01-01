@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Modifier
@@ -50,6 +51,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -64,9 +66,11 @@ import org.koin.androidx.compose.koinViewModel
 import tv.own.owntv.R
 import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
+import tv.own.owntv.core.i18n.horizontalDirection
 import tv.own.owntv.core.live.LiveKey
 import tv.own.owntv.core.model.RecordingStatus
-import tv.own.owntv.core.settings.SettingsRepository
 import tv.own.owntv.features.live.LiveCategories
 import tv.own.owntv.features.live.LiveViewModel
 import tv.own.owntv.features.live.OkAction
@@ -98,7 +102,6 @@ private fun epgMessageText(message: EpgMessage): String = when (message) {
 /** The one line an auto-match outcome reads as — beside the Guide's button, and in the shell's toast off it. */
 @Composable
 internal fun epgMatchSummaryText(summary: EpgMatchSummary): String = when (summary) {
-    EpgMatchSummary.CatchupUnavailable -> stringResource(R.string.content_epg_catchup_unavailable)
     EpgMatchSummary.MatchedNoProgrammes -> stringResource(R.string.content_epg_matched_no_programmes)
     EpgMatchSummary.AddPlaylist -> stringResource(R.string.content_epg_add_playlist_first)
     EpgMatchSummary.NoData -> stringResource(R.string.content_epg_no_match_data)
@@ -194,8 +197,8 @@ fun EpgScreen(
      *  channel gets the same Prefer HLS handling, ExoPlayer→mpv ladder, per-channel engine pin and
      *  external-player routing however the user reached it. */
     onPlayChannel: (channel: ChannelEntity, channels: List<ChannelEntity>, key: LiveKey) -> Unit,
-    /** "Watch from start" on a catch-up programme. Required for the same reason, and additionally so the
-     *  archive is tracked as catch-up playback (which decides what engine toggle the player HUD offers). */
+    /** "Watch from start" on a catch-up programme. Required for the same reason: the shell
+     *  follows "Play catch-up in…" the same way wherever the programme was picked. */
     onPlayCatchup: (channel: ChannelEntity, programme: EpgProgrammeEntity) -> Unit,
     /** False while the full-screen or mini player owns the video surface. */
     previewEnabled: Boolean = true,
@@ -221,7 +224,6 @@ fun EpgScreen(
     val sortGuide by vm.sortGuide.collectAsStateWithLifecycle()
     val categoryFilter by vm.categoryFilter.collectAsStateWithLifecycle()
     val guideWidthShares by vm.guideWidthShares.collectAsStateWithLifecycle()
-    val catchupPlayer by vm.catchupPlayer.collectAsStateWithLifecycle()
     val recordingRows by vm.recordingRows.collectAsStateWithLifecycle()
     val reminderRows by vm.reminderRows.collectAsStateWithLifecycle()
     val leadMinutes by vm.reminderLeadMinutes.collectAsStateWithLifecycle()
@@ -406,7 +408,6 @@ fun EpgScreen(
     var detailsFor by remember { mutableStateOf<Pair<ChannelEntity, EpgProgrammeEntity>?>(null) }
     var channelMenuFor by remember { mutableStateOf<ChannelEntity?>(null) }
     var recordMenuFor by remember { mutableStateOf<Pair<ChannelEntity, EpgProgrammeEntity>?>(null) }
-    var askPlayerFor by remember { mutableStateOf<Pair<ChannelEntity, EpgProgrammeEntity>?>(null) }
     var matchingChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var offsetChannel by remember { mutableStateOf<ChannelEntity?>(null) }
     var orderOpen by remember { mutableStateOf(false) }
@@ -418,7 +419,7 @@ fun EpgScreen(
     var searchHadFocus by remember { mutableStateOf(false) }
     // Where focus goes back to when an overlay closes: the control or button that opened it.
     var returnTo by remember { mutableStateOf<(() -> Unit)?>(null) }
-    val anyOverlay = menuFor != null || detailsFor != null || channelMenuFor != null || recordMenuFor != null || askPlayerFor != null || matchingChannel != null ||
+    val anyOverlay = menuFor != null || detailsFor != null || channelMenuFor != null || recordMenuFor != null || matchingChannel != null ||
         offsetChannel != null || orderOpen || dayOpen || review.isNotEmpty()
     var hadOverlay by remember { mutableStateOf(false) }
     LaunchedEffect(anyOverlay) {
@@ -443,11 +444,8 @@ fun EpgScreen(
         onPlayChannel(ch, channelsNow, categoryKey ?: LiveKey.All)
     }
     val playFromStart: (ChannelEntity, EpgProgrammeEntity) -> Unit = { ch, p ->
-        when (catchupPlayer) {
-            SettingsRepository.CatchupPlayer.ASK -> askPlayerFor = ch to p
-            SettingsRepository.CatchupPlayer.INTERNAL -> { vm.noteChannelTuned(ch); onPlayCatchup(ch, p) }
-            SettingsRepository.CatchupPlayer.EXTERNAL -> { vm.noteChannelTuned(ch); vm.playCatchupExternal(ch, p) }
-        }
+        vm.noteChannelTuned(ch)
+        onPlayCatchup(ch, p)
     }
     // OK on a programme: watch — the archive for one that has been on and can be replayed, else the channel.
     val onOk: (ChannelEntity, EpgProgrammeEntity?) -> Unit = { ch, p ->
@@ -594,7 +592,8 @@ fun EpgScreen(
                 StageSearchField(
                     query = query, onQueryChange = vm::setQuery,
                     placeholder = stringResource(R.string.content_epg_search_hint).trimEnd('…'),
-                    modifier = Modifier.width(360.mpx).focusRequester(searchFocus)
+                    fieldModifier = Modifier.focusRequester(searchFocus),
+                    modifier = Modifier.width(360.mpx)
                         .onFocusChanged {
                             if (it.hasFocus) searchHadFocus = true
                             else if (searchHadFocus && query.isEmpty()) { searchHadFocus = false; searchOpen = false }
@@ -644,8 +643,8 @@ fun EpgScreen(
                     val gx = fx(48) + labelW
                     // The number column fits the longest channel number (38 = three digits). With numbers off
                     // the label leaves it out and the name takes the room, so there is nothing to measure.
-                    val numberWidth = if (!showChannelNumbers) 0.mpx
-                        else maxOf(38f, (state.channels.maxOfOrNull { it.number?.toString()?.length ?: 0 } ?: 0) * 11f).mpx
+                    val numberDigits = remember(state.channels) { state.channels.maxOfOrNull { it.number?.toString()?.length ?: 0 } ?: 0 }
+                    val numberWidth = if (!showChannelNumbers) 0.mpx else maxOf(38f, numberDigits * 11f).mpx
                     GuideRuler(
                         windowStart = state.windowStart, windowEnd = state.windowEnd, now = liveNow, scrollPx = readScrollPx,
                         modifier = Modifier.padding(start = gx).width(timelineW).height(40.mpx),
@@ -719,18 +718,22 @@ fun EpgScreen(
                     // The now-line, 3 px with its glow, over every row.
                     if (liveNow in state.windowStart..state.windowEnd) {
                         val timelinePxWidth = with(density) { timelineW.toPx() }
-                        Box(
-                            Modifier
-                                .padding(start = gx - 1.5.mpx, top = 38.mpx)
-                                .offset { IntOffset((pxAt(liveNow) - scrollPx).roundToInt(), 0) }
-                                .graphicsLayer {
-                                    val x = pxAt(liveNow) - scrollPx
-                                    alpha = if (x >= 0f && x <= timelinePxWidth) 1f else 0f
-                                }
-                                .width(3.mpx)
-                                .fillMaxHeight()
-                                .guideNowLine(stageAccent.accent),
-                        )
+                        // Placed like the ruler, then from its physical left edge: time runs left to
+                        // right in every language.
+                        Box(Modifier.padding(start = gx).width(timelineW), contentAlignment = AbsoluteAlignment.TopLeft) {
+                            Box(
+                                Modifier
+                                    .padding(top = 38.mpx)
+                                    .absoluteOffset { IntOffset((pxAt(liveNow) - scrollPx - 1.5.mpx.toPx()).roundToInt(), 0) }
+                                    .graphicsLayer {
+                                        val x = pxAt(liveNow) - scrollPx
+                                        alpha = if (x >= 0f && x <= timelinePxWidth) 1f else 0f
+                                    }
+                                    .width(3.mpx)
+                                    .fillMaxHeight()
+                                    .guideNowLine(stageAccent.accent),
+                            )
+                        }
                     }
                 }
             }
@@ -807,13 +810,6 @@ fun EpgScreen(
         )
     }
     recordMenuFor?.let { (ch, p) -> GuideRecordMenu(title = p.title, actions = actionsFor(ch, p), onDismiss = { recordMenuFor = null }) }
-    askPlayerFor?.let { (ch, p) ->
-        GuideCatchupChooser(
-            onInternal = { vm.noteChannelTuned(ch); onPlayCatchup(ch, p) },
-            onExternal = { vm.noteChannelTuned(ch); vm.playCatchupExternal(ch, p) },
-            onDismiss = { askPlayerFor = null },
-        )
-    }
     if (orderOpen) {
         val showEmpty by vm.showEmpty.collectAsStateWithLifecycle()
         GuideOrderMenu(
@@ -940,6 +936,7 @@ private fun GuideRow(
     }
     var focused by remember { mutableStateOf(false) }
     var okDown by remember { mutableStateOf(false) }
+    val layoutDirection = LocalLayoutDirection.current
     LaunchedEffect(focused, cursorTime, programmes) { if (focused) onShow(programmeAt(programmes, cursorTime)) }
     val rowSelected = focused && !cellMode
     Row(Modifier.fillMaxWidth().height(GuideGridDefaults.RowHeight), verticalAlignment = Alignment.CenterVertically) {
@@ -964,16 +961,15 @@ private fun GuideRow(
                         Key.Menu -> { if (down) onMenu(programmeAt(progs, cursorTime)); true }
                         // The remote's Info key: Program details of the programme under the cursor.
                         Key.Info -> { if (down) onDetails(programmeAt(progs, cursorTime)); true }
-                        // Physical by design: the timeline runs left to right in every language.
-                        // Row stage: ◀ leaves for the menu, ▶ steps into the programmes.
-                        Key.DirectionLeft -> if (!cellMode) false else {
-                            if (down) onCursor(cursorStep(progs, cursorTime, -1, windowStart, windowEnd))
-                            true
-                        }
-                        Key.DirectionRight -> {
-                            if (down && !cellMode) onEnterCell()
-                            else if (down) onCursor(cursorStep(progs, cursorTime, +1, windowStart, windowEnd))
-                            true
+                        Key.DirectionLeft, Key.DirectionRight -> when {
+                            // Physical by design: the timeline runs left to right in every language.
+                            cellMode -> {
+                                if (down) onCursor(cursorStep(progs, cursorTime, if (e.key == Key.DirectionLeft) -1 else +1, windowStart, windowEnd))
+                                true
+                            }
+                            // Row stage: towards the start leaves for the menu, towards the end steps into the programmes.
+                            e.key.horizontalDirection(layoutDirection) == HorizontalDirection.END -> { if (down) onEnterCell(); true }
+                            else -> false
                         }
                         Key.DirectionUp -> if (down) onStep(-1) else true
                         Key.DirectionDown -> if (down) onStep(+1) else true
@@ -1036,7 +1032,7 @@ private fun GuideKeyHints(cellMode: Boolean) {
         listOf(
             stringResource(R.string.common_ok) to stringResource(R.string.content_key_browse),
             "▲ ▼" to stringResource(R.string.content_key_channels),
-            "◀" to stringResource(R.string.content_key_menu),
+            HorizontalDirection.START.arrow(LocalLayoutDirection.current) to stringResource(R.string.content_key_menu),
             stringResource(R.string.content_key_hold_ok) to stringResource(R.string.content_key_options),
         )
     }

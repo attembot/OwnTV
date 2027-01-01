@@ -37,6 +37,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import tv.own.owntv.core.content.allItemKeys
+import tv.own.owntv.core.content.findMovies
+import tv.own.owntv.core.content.listMovies
+import tv.own.owntv.core.content.pageMovies
 import tv.own.owntv.core.customize.CustomizationStore
 import tv.own.owntv.core.customize.CustomizeKeys
 import tv.own.owntv.core.customize.SectionCustomizations
@@ -82,6 +86,7 @@ import tv.own.owntv.core.settings.SettingsRepository
 import tv.own.owntv.player.OwnTVPlayer
 import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.core.live.LiveKey
+import tv.own.owntv.core.live.isDeletedFrom
 import tv.own.owntv.features.search.positionOf
 import tv.own.owntv.core.live.parseLiveKey
 import tv.own.owntv.core.live.serialize
@@ -175,13 +180,16 @@ class MovieViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, SectionCustomizations())
     private val sealedCategoryIds: Flow<Set<Long>> = custom.map { it.sealedCategoryIds }.distinctUntilChanged()
 
+    /** The provider folders each custom category follows: a link added or opened changes its count. */
+    private val linkedFolderIds: Flow<Map<String, List<Long>>> = custom.map { it.linkedFolderIds }.distinctUntilChanged()
+
     /** The user's custom combined categories with live member counts — the "Move to…" dialog's list. */
     val moveTargets: StateFlow<List<MoveTarget>> = combine(ctx, custom) { c, cust -> c to cust }
         .flatMapLatest { (c, cust) ->
             if (c.profileId < 0 || cust.customCategories.isEmpty()) flowOf(emptyList())
             else customCategoryDao.lockAwareCountsByContexts(
                 c.profileId, MediaType.MOVIE,
-                cust.customCategories.map { it.id }, c.sourceIds.ifEmpty { listOf(-1L) }, cust.sealedCategoryIds,
+                cust.customCategories.map { it.id }, c.sourceIds.ifEmpty { listOf(-1L) }, cust.sealedCategoryIds, cust.linkedFolderIds,
             ).map { counts ->
                 cust.customCategories.map { cc ->
                     MoveTarget(
@@ -196,6 +204,15 @@ class MovieViewModel(
 
     /** The stable key of a provider folder ([null] when the folder vanished) — the Move dialog's origin. */
     fun folderKey(id: Long): String? = folderContextKeys.value[id]
+
+    /** Shows all of a provider folder in custom category [customId], now and as the provider changes it. */
+    fun linkFolder(folder: LiveKey.Folder, customId: String) {
+        val key = folderKey(folder.id) ?: return
+        viewModelScope.launch {
+            val pid = currentProfileId() ?: return@launch
+            customize.setFolderLinked(pid, MediaType.MOVIE, customId, key, linked = true)
+        }
+    }
 
     /** Creates a custom category — the Move dialog's "＋ New category…" flow. */
     fun createCustomCategory(name: String) {
@@ -279,6 +296,11 @@ class MovieViewModel(
     // it, so the heading fell back to the rail's first row while the titles kept coming from that old
     // category. Back to All whenever the selected folder is not on one of the playlists now shown.
     init {
+        // Deleting the open custom category left it selected: the heading fell back to the first row over an
+        // empty list. Judged only when the categories change, so a restore after a profile switch stands.
+        viewModelScope.launch {
+            customOnceRead.filterNotNull().collect { if (_selected.value.isDeletedFrom(it)) _selected.value = LiveKey.All }
+        }
         viewModelScope.launch {
             ctx.filter { it.profileId >= 0L }.map { it.sourceIds }.distinctUntilChanged().drop(1).collect { ids ->
                 // The hero shows the focused title until another takes focus: not one the rail no longer has.
@@ -376,6 +398,7 @@ class MovieViewModel(
     private data class PlayingRef(val movie: MovieEntity, val profileId: Long, val contentKey: String?)
 
     private var playingRef: PlayingRef? = null
+    private val resumeSaver = tv.own.owntv.core.player.ResumePositionSaver(progressDao)
 
     init {
         viewModelScope.clearWhenSealed(_selectedMovie, sealedCategoryIds) { it.categoryId }
@@ -459,14 +482,14 @@ class MovieViewModel(
             // Hidden items/categories are filtered on each fresh PagingData inside the pager chain —
             // a customization change re-creates the pager (same pattern as Live TV).
             Pager(PagingConfig(pageSize = 60, prefetchDistance = 30, initialLoadSize = 90, maxSize = 300)) {
-                pagingSource(args.key, args.ctx, args.query, args.sort)
+                pagingSource(args.key, args.ctx, args.query, args.sort, cs.cust)
             }.flow.map { paging ->
                 val cust = cs.cust
                 val movedFrom = cust.movedFromOrigin
                 if (cust.hiddenItems.isEmpty() && cust.itemNames.isEmpty() && cs.hiddenCats.isEmpty() && movedFrom.isEmpty() && cust.sealedCategories.isEmpty()) paging
                 else paging.filter { m ->
                     CustomizeKeys.movie(m) !in cust.hiddenItems && !cust.seals(args.key) && !cust.sealsItemIn(m.categoryId) &&
-                        (m.categoryId == null || m.categoryId !in cs.hiddenCats) &&
+                        (m.categoryId == null || m.categoryId !in cs.hiddenCats || cust.follows(args.key, m.categoryId)) &&
                         // Moved-out items leave ONLY their origin folder (they stay in All/search).
                         (movedFrom[CustomizeKeys.movie(m)]?.let { origin ->
                             args.key !is LiveKey.Folder || origin != folderContextKeys.value[args.key.id]
@@ -481,13 +504,13 @@ class MovieViewModel(
 
     private data class Args(val key: LiveKey, val ctx: Ctx, val query: String, val sort: SettingsRepository.SortMode)
 
-    val count: StateFlow<Int> = combine(_selected, ctx, hiddenCategoryIds, sealedCategoryIds) { key, c, hidden, sealed -> countFlow(key, c, hidden, sealed) }
+    val count: StateFlow<Int> = combine(_selected, ctx, hiddenCategoryIds, sealedCategoryIds, linkedFolderIds, ::countFlow)
         .flatMapLatest { it.throttleLatest() } // Cap live COUNT re-runs during bulk sync
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
     /** The count beside every category (Stage sheet / column): one grouped query for the folders. */
-    val railCounts: StateFlow<Map<LiveKey, Int>> = combine(ctx, hiddenCategoryIds, railItems, sealedCategoryIds) { c, hidden, items, sealed ->
-            val single = items.filter { it.key !is LiveKey.Folder }.map { item -> countFlow(item.key, c, hidden, sealed).map { mapOf(item.key to it) } }
+    val railCounts: StateFlow<Map<LiveKey, Int>> = combine(ctx, hiddenCategoryIds, railItems, sealedCategoryIds, linkedFolderIds) { c, hidden, items, sealed, linked ->
+            val single = items.filter { it.key !is LiveKey.Folder }.map { item -> countFlow(item.key, c, hidden, sealed, linked).map { mapOf(item.key to it) } }
             val folders = movieDao.observeCountsByCategory(c.sourceIds.ifEmpty { listOf(-1L) })
                 .map { rows -> rows.associate { LiveKey.Folder(it.categoryId) as LiveKey to it.itemCount } }
             combine(single + folders) { parts -> parts.fold(emptyMap<LiveKey, Int>()) { acc, m -> acc + m } }.throttleLatest()
@@ -499,7 +522,7 @@ class MovieViewModel(
     val playlistMarks: StateFlow<Map<Long, tv.own.owntv.ui.stage.PlaylistMark>> = activeProfileSources(settings, sourceDao)
         .map { aps ->
             if (aps.movieSourceIds.size < 2) emptyMap()
-            else aps.sources.withIndex().associate { (i, s) -> s.id to tv.own.owntv.ui.stage.PlaylistMark.of(s.name, i) }
+            else tv.own.owntv.ui.stage.PlaylistMark.forSources(aps.sources)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
@@ -765,13 +788,13 @@ class MovieViewModel(
             )
             _playingMovie.value = movie
             playingRef = pid?.let { PlayingRef(movie, it, pinKey) }
+            // Before any lookup: the film's downloaded subtitles are restored as soon as it has loaded.
+            val subtitleItem = pid?.let { subtitleController.setMovie(it, movie, null); subtitleController.current.value }
             // The film's TMDB details, looked up after playback has started: its title art for the
             // player bar, and its tmdbId as a stronger match for the OpenSubtitles search.
             val details = runCatching { metadata.resolveMovie(movie) }.getOrNull()
             player.setTitleLogo(pinKey, tv.own.owntv.core.metadata.MetadataImages.logo(details?.logoPath))
-            if (pid != null) {
-                subtitleController.setMovie(pid, movie, details?.tmdbId?.toLong())
-            }
+            subtitleController.addTmdbId(subtitleItem, details?.tmdbId?.toLong())
             if (pid != null && settings.savesHistory(pid, MediaType.MOVIE)) {
                 runCatching {
                     historyDao.record(WatchHistoryEntity(profileId = pid, mediaType = MediaType.MOVIE, itemId = movie.id))
@@ -852,7 +875,7 @@ class MovieViewModel(
             when (key) {
                 is LiveKey.Folder -> movieDao.snapshotByCategoryManual(key.id, pid, contextKey, false, Int.MAX_VALUE)
                     .mapTo(HashSet()) { CustomizeKeys.movie(it) }
-                else -> customCategoryDao.stableItemKeys(pid, contextKey).toSet()
+                else -> customCategoryDao.allItemKeys(pid, MediaType.MOVIE, contextKey, custom.value.foldersOf(contextKey))
             }
         }
     }
@@ -948,14 +971,15 @@ class MovieViewModel(
                 // profiles mid-film, drop it rather than writing it into the new profile's list.
                 val pid = currentProfileId() ?: return@launch
                 if (pid != ref.profileId) return@launch
-                Log.d(TAG, "saveProgressNow movieId=${m.id} profile=$pid positionMs=$pos durationMs=$dur")
-                runCatching {
-                    progressDao.save(
+                val moved = runCatching {
+                    resumeSaver.save(
                         PlaybackProgressEntity(profileId = pid, mediaType = MediaType.MOVIE, itemId = m.id, positionMs = pos, durationMs = dur),
                     )
                 }.onFailure { t ->
                     Log.w(TAG, "saveProgressNow progress save failed movieId=${m.id} profile=$pid", t)
-                }
+                }.getOrDefault(true)
+                if (!moved) return@launch // paused where it was last saved
+                Log.d(TAG, "saveProgressNow movieId=${m.id} profile=$pid positionMs=$pos durationMs=$dur")
                 launcherIntegrationRepository.publishMovieProgress(pid, m.id, pos, dur)
             }
         }
@@ -978,7 +1002,7 @@ class MovieViewModel(
             val alpha = sortMode.value == SettingsRepository.SortMode.ALPHA
             val items = when (key) {
                 is LiveKey.Folder -> movieDao.snapshotByCategoryManual(key.id, pid, contextKey, alpha, 5000)
-                is LiveKey.Custom -> customCategoryDao.snapshotMovies(pid, key.id, ctx.value.sourceIds.ifEmpty { listOf(-1L) }, alpha, 5000)
+                is LiveKey.Custom -> customCategoryDao.listMovies(pid, key.id, ctx.value.sourceIds.ifEmpty { listOf(-1L) }, custom.value.foldersOf(key.id), sortMode.value, 5000)
                 LiveKey.Favorites -> movieDao.snapshotFavoritesManual(pid, contextKey, ctx.value.sourceIds.ifEmpty { listOf(-1L) }, 5000)
                 LiveKey.History, LiveKey.All -> return@launch
             }
@@ -1028,7 +1052,7 @@ class MovieViewModel(
         }
     }
 
-    private fun pagingSource(key: LiveKey, c: Ctx, query: String, sort: SettingsRepository.SortMode): PagingSource<Int, MovieEntity> {
+    private fun pagingSource(key: LiveKey, c: Ctx, query: String, sort: SettingsRepository.SortMode, cust: SectionCustomizations = custom.value): PagingSource<Int, MovieEntity> {
         val ids = c.sourceIds.ifEmpty { listOf(-1L) }
         val playlist = sort == SettingsRepository.SortMode.PLAYLIST
         val rating = sort == SettingsRepository.SortMode.RATING
@@ -1044,7 +1068,7 @@ class MovieViewModel(
             }
             LiveKey.Favorites -> movieDao.pagingFavoritesManual(c.profileId, ContentOrderEntity.FAV_CONTEXT, ids)
             LiveKey.History -> movieDao.pagingHistory(c.profileId, ids)
-            is LiveKey.Custom -> customCategoryDao.pagingMovies(c.profileId, key.id, ids, alpha = !playlist)
+            is LiveKey.Custom -> customCategoryDao.pageMovies(c.profileId, key.id, ids, cust.foldersOf(key.id), sort)
             is LiveKey.Folder -> {
                 val ctxKey = folderContextKeys.value[key.id] ?: ""
                 when {
@@ -1062,15 +1086,15 @@ class MovieViewModel(
                 else movieDao.searchAll(nameKeyOf(query), ids)
             LiveKey.Favorites -> movieDao.searchFavorites(nameKeyOf(query), c.profileId, ids)
             LiveKey.History -> movieDao.searchHistory(nameKeyOf(query), c.profileId, ids)
-            is LiveKey.Custom -> customCategoryDao.searchMovies(nameKeyOf(query), c.profileId, key.id, ids)
+            is LiveKey.Custom -> customCategoryDao.findMovies(query, c.profileId, key.id, ids, cust.foldersOf(key.id))
             is LiveKey.Folder ->
                 if (dateAdded) movieDao.searchInCategoryDateAdded(nameKeyOf(query), key.id)
                 else movieDao.searchInCategory(nameKeyOf(query), key.id)
         }
     }
 
-    private fun countFlow(key: LiveKey, c: Ctx, hiddenCats: Set<Long>, sealedCats: Set<Long>): Flow<Int> =
-        movieCountFlow(key, c.profileId, c.sourceIds, hiddenCats, movieDao, customCategoryDao, sealedCats)
+    private fun countFlow(key: LiveKey, c: Ctx, hiddenCats: Set<Long>, sealedCats: Set<Long>, linked: Map<String, List<Long>>): Flow<Int> =
+        movieCountFlow(key, c.profileId, c.sourceIds, hiddenCats, movieDao, customCategoryDao, { linked[it].orEmpty() }, sealedCats)
 
     // "Remember last category — Movies" (Settings → Browsing & lists, on by default), each profile its own.
     // Only a category the user picks is saved; the restore runs at start and again after each profile or

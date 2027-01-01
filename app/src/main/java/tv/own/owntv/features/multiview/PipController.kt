@@ -65,6 +65,8 @@ class PipController(
     val refusal: StateFlow<StreamGrant.Refused?> = _refusal.asStateFlow()
 
     private var claim: OpenStreamRegistry.Claim? = null
+    private var muted = true
+    private var hidden = false
 
     /** Open [channel] in the corner (or switch the corner to it). Starts muted so the main stream keeps the
      *  sound; the user hands audio to the corner explicitly. No-op-safe to call repeatedly with the same one
@@ -74,9 +76,20 @@ class PipController(
         _channel.value = channel
         _active.value = true
         if (same) {
-            playback.setMuted(muted)
+            setMuted(muted)
             return
         }
+        start(channel, muted)
+    }
+
+    /** Give the corner the sound, or take it away. Remembered, so a corner that starts again keeps it. */
+    fun setMuted(muted: Boolean) {
+        this.muted = muted
+        playback.setMuted(muted)
+    }
+
+    private fun start(channel: ChannelEntity, muted: Boolean) {
+        this.muted = muted
         releaseClaim()
         when (val grant = connectionBudget(sourceOf(channel), registry.openOn(channel.sourceId), StreamPurpose.WATCHING)) {
             is StreamGrant.Refused -> {
@@ -89,6 +102,23 @@ class PipController(
         _refusal.value = null
         claim = registry.claim(channel.sourceId, StreamPurpose.WATCHING)
         playback.tune(channel, muted)
+    }
+
+    /**
+     * The app went behind the launcher, the screensaver or a switched-off television, or came back. Out of
+     * sight the corner stops and hands its connection back, which a recording may need; in front again it
+     * asks for one anew and tunes from the start, at the live edge. The same rule as a Multiview tile.
+     */
+    fun onVisibilityChanged(visible: Boolean) {
+        if (hidden == !visible) return
+        hidden = !visible
+        val channel = _channel.value ?: return
+        if (visible) {
+            start(channel, muted)
+        } else {
+            releaseClaim()
+            playback.stop()
+        }
     }
 
     /** Close the corner window and free its decoder/connection. */

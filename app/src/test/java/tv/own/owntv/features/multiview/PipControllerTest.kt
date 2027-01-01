@@ -134,6 +134,39 @@ class PipControllerTest {
     }
 
     @Test
+    fun hidden_freesTheConnection_andStartsTheSameChannelAgainInFront() {
+        val playback = FakePlayback()
+        val registry = OpenStreamRegistry()
+        val pip = controller(playback, registry)
+        pip.openCorner(channel(1))
+        pip.setMuted(false) // the corner has the sound
+
+        pip.onVisibilityChanged(false)
+        assertEquals(1, playback.stopCalls)
+        assertEquals("a recording may need the connection", 0, registry.openOn(1).watching)
+        assertTrue("the window stays", pip.active.value)
+
+        pip.onVisibilityChanged(true)
+        assertEquals(2, playback.tuneCalls.size)
+        assertEquals(1L, playback.tuneCalls[1].first.id)
+        assertFalse("the sound stays where it was", playback.tuneCalls[1].second)
+        assertEquals(1, registry.openOn(1).watching)
+    }
+
+    @Test
+    fun visibility_withoutACornerOrAChange_doesNothing() {
+        val playback = FakePlayback()
+        val pip = controller(playback)
+        pip.onVisibilityChanged(false)
+        pip.onVisibilityChanged(true)
+        assertTrue(playback.tuneCalls.isEmpty())
+
+        pip.openCorner(channel(1))
+        pip.onVisibilityChanged(true) // already in front
+        assertEquals(1, playback.tuneCalls.size)
+    }
+
+    @Test
     fun openCorner_refusedWhenPlaylistHasNoConnectionToSpare() {
         val playback = FakePlayback()
         val registry = OpenStreamRegistry()

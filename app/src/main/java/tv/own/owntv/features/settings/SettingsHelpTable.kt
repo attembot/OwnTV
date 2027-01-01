@@ -13,7 +13,7 @@ import tv.own.owntv.R
 internal val SETTING_LINE: Map<String, Int> = mapOf(
     "quick_live_preview" to R.string.settings_line_quick_live_preview,
     "quick_preview_sound" to R.string.settings_line_preview_sound,
-    "quick_channel_numbers" to R.string.settings_line_quick_channel_numbers,
+    "quick_channel_numbers" to R.string.settings_line_channel_numbers,
     "quick_hdr" to R.string.settings_line_prefer_sdr,
     "quick_autoplay" to R.string.settings_line_quick_autoplay,
     "quick_check_update" to R.string.settings_line_when_app_opens,
@@ -48,6 +48,7 @@ internal val SETTING_LINE: Map<String, Int> = mapOf(
     "update_startup" to R.string.settings_line_when_app_opens,
     "tab_NETWORK" to R.string.settings_line_proxy,
     "tab_DNS" to R.string.settings_line_dns,
+    "verify_mpv_certificates" to R.string.settings_line_verify_mpv_certificates,
     "vp_live_engine" to R.string.settings_line_live_engine,
     "vp_live_engine_sources" to R.string.settings_line_override_playlist,
     "vp_reset_live_pins" to R.string.settings_line_saved_live_choices,
@@ -81,6 +82,7 @@ internal val SETTING_LINE: Map<String, Int> = mapOf(
     "vp_reset_audio_delay" to R.string.settings_line_saved_audio_sync,
     "vp_audio_lang" to R.string.settings_line_audio_lang,
     "vp_sub_lang" to R.string.settings_line_sub_lang,
+    "vp_reset_tracks" to R.string.settings_line_saved_tracks,
     "vp_sub_style" to R.string.settings_line_sub_style,
     "vp_channel_numbers" to R.string.settings_line_channel_numbers,
     "vp_live_preview" to R.string.settings_line_live_preview,
@@ -121,6 +123,7 @@ internal val SETTING_TITLE: Map<String, Int> = mapOf(
     "vp_reset_zoom" to R.string.settings_title_saved_zoom,
     "vp_reset_volume" to R.string.settings_title_saved_volume,
     "vp_reset_audio_delay" to R.string.settings_title_saved_audio_sync,
+    "vp_reset_tracks" to R.string.settings_title_saved_tracks,
 )
 
 /** The context panel's explanation, where the row's own description is not already one. */

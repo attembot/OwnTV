@@ -841,6 +841,7 @@ fun SettingsScreen(
         RootRow(
             "verify_mpv_certificates", TileTone.SECONDARY, OwnTVIcon.NETWORK,
             title = stringResource(R.string.settings_verify_mpv_certificates),
+            desc = stringResource(R.string.settings_verify_mpv_certificates_description),
             chip = stringResource(if (verifyMpv) R.string.common_on else R.string.common_off),
             chipTone = if (verifyMpv) TileTone.PRIMARY else TileTone.SECONDARY,
             onClick = { settingsVm.setVerifyMpvCertificates(!verifyMpv) },
@@ -2180,7 +2181,7 @@ private fun ZoomDialog(current: Int, onSet: (Int) -> Unit, onDismiss: () -> Unit
     pendingLowZoom?.let { target ->
         tv.own.owntv.ui.stage.StageConfirm(
             title = stringResource(R.string.settings_low_zoom_warning_title),
-            body = stringResource(R.string.settings_low_zoom_warning, UiZoom.LOW_RAM_WARN, UiZoom.LOW_RAM_WARN),
+            body = stringResource(R.string.settings_low_zoom_warning, UiZoom.LOW_RAM_WARN),
             confirm = stringResource(R.string.settings_low_zoom_accept),
             onConfirm = { lowZoomAccepted = true; pendingLowZoom = null; onSet(target) },
             onCancel = { pendingLowZoom = null },
@@ -2696,7 +2697,7 @@ private fun stageRowExtras(
     val popupStep: (Int) -> Unit = { step ->
         onSetFont(font.copy(popupSizePercent = tv.own.owntv.core.theme.PopupSizeScale.clamp(font.popupSizePercent + step * tv.own.owntv.core.theme.PopupSizeScale.STEP)))
     }
-    val languages = tv.own.owntv.core.i18n.SupportedLocales.all.count { it.packaged }
+    val languages = tv.own.owntv.core.i18n.SupportedLocales.pickerRows.size
     val valueStyle = tv.own.owntv.ui.theme.stageText(18, 700)
     return mapOf(
         "tab_SOURCES" to RowExtra(
@@ -2783,7 +2784,8 @@ private fun serviceRowExtras(vm: SettingsViewModel): Map<String, RowExtra> {
     val mode by vm.metadataMode.collectAsStateWithLifecycle()
     val tier by vm.metadataTier.collectAsStateWithLifecycle()
     val budget by vm.metadataBudgetStatus.collectAsStateWithLifecycle()
-    LaunchedEffect(tier) { if (tier == tv.own.owntv.core.metadata.MetadataConfig.Tier.DEFAULT_WORKER) vm.refreshMetadataBudget() }
+    val onWorker by vm.metadataOnWorker.collectAsStateWithLifecycle()
+    LaunchedEffect(tier, onWorker) { if (tier == tv.own.owntv.core.metadata.MetadataConfig.Tier.BUILT_IN && onWorker) vm.refreshMetadataBudget() }
     val osVm: tv.own.owntv.features.settings.OpenSubtitlesViewModel = org.koin.androidx.compose.koinViewModel()
     val os by osVm.state.collectAsStateWithLifecycle()
     val introKey by vm.theIntroDbApiKey.collectAsStateWithLifecycle()
@@ -2825,7 +2827,7 @@ private fun serviceRowExtras(vm: SettingsViewModel): Map<String, RowExtra> {
         ),
         "tab_METADATA" to RowExtra(
             SettingValue.Opens(if (!mode.enrich) off else when (tier) {
-                tv.own.owntv.core.metadata.MetadataConfig.Tier.DEFAULT_WORKER -> stringResource(R.string.settings_shared)
+                tv.own.owntv.core.metadata.MetadataConfig.Tier.BUILT_IN -> stringResource(R.string.settings_metadata_built_in)
                 tv.own.owntv.core.metadata.MetadataConfig.Tier.OWN_KEY -> stringResource(R.string.settings_tier_key)
                 tv.own.owntv.core.metadata.MetadataConfig.Tier.SELF_HOST -> stringResource(R.string.settings_tier_self_host)
             }),
@@ -2833,13 +2835,13 @@ private fun serviceRowExtras(vm: SettingsViewModel): Map<String, RowExtra> {
                 val b = budget
                 if (mode.enrich) Column(Modifier.padding(top = 8.mpx)) {
                     line(stringResource(R.string.settings_metadata_connection), stringResource(when (tier) {
-                        tv.own.owntv.core.metadata.MetadataConfig.Tier.DEFAULT_WORKER -> R.string.settings_tier_default
+                        tv.own.owntv.core.metadata.MetadataConfig.Tier.BUILT_IN -> R.string.settings_tier_default
                         tv.own.owntv.core.metadata.MetadataConfig.Tier.OWN_KEY -> R.string.settings_tier_key
                         tv.own.owntv.core.metadata.MetadataConfig.Tier.SELF_HOST -> R.string.settings_tier_self_host
                     }))
-                    // The shared service has a daily allowance. An own key or self-host has none from OwnTV,
-                    // and TMDB publishes no usage figure for a personal key, so that is what it says.
-                    if (tier == tv.own.owntv.core.metadata.MetadataConfig.Tier.DEFAULT_WORKER) {
+                    // Only the shared Worker has a daily allowance, and it is only used while TMDB cannot be
+                    // reached. TMDB itself, an own key and an own server have none from OwnTV.
+                    if (tier == tv.own.owntv.core.metadata.MetadataConfig.Tier.BUILT_IN && onWorker) {
                         if (b != null) line(stringResource(R.string.settings_allowance_day), pluralStringResource(R.plurals.settings_allowance_value, b.remainingDay, b.remainingDay, b.limitDay))
                     } else {
                         line(stringResource(R.string.settings_allowance_day), stringResource(R.string.settings_allowance_unlimited))

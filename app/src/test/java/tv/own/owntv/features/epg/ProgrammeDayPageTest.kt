@@ -2,6 +2,7 @@ package tv.own.owntv.features.epg
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.database.entity.EpgProgrammeEntity
 import tv.own.owntv.core.parser.EpgDetails
 
@@ -47,9 +48,29 @@ class ProgrammeDayPageTest {
     }
 
     @Test
+    fun `an archive of unknown length opens a week of days, no archive opens none back`() {
+        fun channel(catchup: Boolean, days: Int) = ChannelEntity(
+            id = 1, sourceId = 1, categoryId = 1, name = "C", streamUrl = "http://x/1.ts", remoteId = "1",
+            catchup = catchup, catchupDays = days,
+        )
+        assertEquals(oldestDay(channel(true, 7)), oldestDay(channel(true, 0)))
+        assertEquals(-1, oldestDay(channel(false, 0)))
+    }
+
+    @Test
     fun `buttons by where the programme sits`() {
         assertEquals(listOf(PageAction.WATCH_FROM_START, PageAction.RECORD_FROM_CATCHUP), pageActions(ProgrammeTime.PAST))
         assertEquals(listOf(PageAction.WATCH, PageAction.WATCH_FROM_START, PageAction.RECORD, PageAction.RECORD_SERIES), pageActions(ProgrammeTime.NOW))
         assertEquals(listOf(PageAction.REMIND, PageAction.RECORD, PageAction.RECORD_SERIES), pageActions(ProgrammeTime.LATER))
+    }
+
+    @Test
+    fun `the key held to open the page does nothing in it until it is pressed again`() {
+        val presses = OwnKeyPresses()
+        assertEquals(false, presses.accepts(down = true, repeatCount = 7))
+        assertEquals(false, presses.accepts(down = false, repeatCount = 0))
+        assertEquals(true, presses.accepts(down = true, repeatCount = 0))
+        assertEquals(true, presses.accepts(down = true, repeatCount = 1))
+        assertEquals(true, presses.accepts(down = false, repeatCount = 0))
     }
 }

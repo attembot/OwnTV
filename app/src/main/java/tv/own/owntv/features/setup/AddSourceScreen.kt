@@ -13,6 +13,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -20,6 +21,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Text
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -30,6 +32,8 @@ import tv.own.owntv.core.database.dao.ProfileDao
 import tv.own.owntv.core.database.dao.SourceDao
 import tv.own.owntv.core.database.dao.resolveExistingProfileId
 import tv.own.owntv.core.database.entity.SourceEntity
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
 import tv.own.owntv.core.model.HlsSupport
 import tv.own.owntv.core.model.SourceType
 import tv.own.owntv.core.parser.HlsProbe
@@ -207,9 +211,11 @@ fun AddSourceScreen(
     // A tested verdict outranks whatever the last sync recorded, so the note under the toggle updates
     // right away — including while ADDING, where there is no row to write to yet.
     var testedSupport by remember(initial) { mutableStateOf<HlsSupport?>(null) }
+    var hlsJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // A verdict belongs to the credentials it was measured against. Editing any of them drops it —
     // a green "HLS works" sitting next to a server URL it never tested is worse than no answer.
     LaunchedEffect(server, username, password) {
+        hlsJob?.cancel()
         hlsTest = HlsTestUi.Idle
         testedSupport = null
     }
@@ -219,6 +225,7 @@ fun AddSourceScreen(
     // Read-only: it asks the provider for its account status and stores nothing.
     val sourceTester: SourceTester = koinInject()
     var sourceTest by remember { mutableStateOf<SourceTestUi?>(null) }
+    var testJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // True while the "this stops playback and takes a while" confirmation is up.
     var confirmMeasure by remember { mutableStateOf(false) }
     // Cancelling this closes the probe's streams — it releases them in a `finally` — so Skip hands
@@ -270,8 +277,11 @@ fun AddSourceScreen(
         val probe = formSource()
         val label = name.ifBlank { probe.url }
         sourceTest = SourceTestUi.Running(label)
-        scope.launch {
+        // A test dismissed and started again must not be answered by the one before.
+        testJob?.cancel()
+        testJob = scope.launch {
             val result = sourceTester.test(probe)
+            ensureActive()
             // Dismissed while the request was in flight — don't reopen the dialog behind the user.
             if (sourceTest != null) sourceTest = SourceTestUi.Done(label, result)
         }
@@ -302,7 +312,8 @@ fun AddSourceScreen(
 
     fun runHlsTest() {
         hlsTest = HlsTestUi.Testing
-        scope.launch {
+        hlsJob?.cancel()
+        hlsJob = scope.launch {
             val probeSource = SourceEntity(
                 id = initial?.id ?: 0L,
                 name = name,
@@ -320,10 +331,11 @@ fun AddSourceScreen(
                 initial.password == probeSource.password
             val result = try {
                 val known = if (sameAccount && probeSource.id > 0) channelDao.anyRemoteId(probeSource.id) else null
-                xtreamClient.testHlsSupport(probeSource, known)
+                xtreamClient.testHlsSupport(probeSource, known).also { ensureActive() }
             } catch (c: kotlinx.coroutines.CancellationException) {
                 throw c
             } catch (e: Exception) {
+                ensureActive()
                 hlsTest = HlsTestUi.Failed(e.message ?: e.javaClass.simpleName)
                 return@launch
             }
@@ -490,9 +502,9 @@ fun AddSourceScreen(
     val submitButton: @Composable () -> Unit = {
         if (canStart) StageActionColumn(listOf(StageAction(OwnTVIcon.DOWNLOADS, submitLabel, { submit() })), back = null, first = startImportFocus)
     }
-    val toSubmit = Modifier.focusProperties { right = startImportFocus }
+    val toSubmit = Modifier.focusProperties { end = startImportFocus }
     // ▶ reaches the panel's button from any row; said in the keys while the button is there.
-    val submitHint = if (canStart) "▶" to submitLabel else null
+    val submitHint = if (canStart) HorizontalDirection.END.arrow(LocalLayoutDirection.current) to submitLabel else null
     fun help(title: String, text: String, keys: List<Pair<String, String>>) =
         SettingHelp(title, text, hints = if (submitHint != null) keys.dropLast(1) + submitHint + keys.last() else keys, extra = submitButton)
     val openKeys = listOf(ok to stringResource(R.string.settings_key_open), back to parent)

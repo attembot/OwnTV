@@ -28,6 +28,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.res.stringResource
@@ -59,6 +60,8 @@ import tv.own.owntv.ui.components.TextInputDialog
 import tv.own.owntv.ui.components.trapVerticalFocusExit
 import tv.own.owntv.core.customize.MoveKind
 import tv.own.owntv.core.customize.SpanSelector
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
 
 /**
  * Settings → Customize Categories & Items: hide / rename / reorder categories per section, and unhide
@@ -97,6 +100,7 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     var creatingCategory by remember { mutableStateOf(false) }
     // Custom category pending deletion — confirmed in a scrim before anything is removed.
     var deletingCategory by remember { mutableStateOf<CustomizeCatRow?>(null) }
+    var linkingFolders by remember { mutableStateOf<CustomizeCatRow?>(null) }
     // Set/Change/Remove the category lock PIN. Change and Remove first ask for the current one
     // ([checkingPin]): the screen itself has no lock, and removing the PIN unlocks every category.
     var editingPin by remember { mutableStateOf<PinEdit?>(null) }
@@ -113,7 +117,7 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
     // focus doesn't always jump back to the Live TV section chip.
     var dialogReturn by tv.own.owntv.ui.components.rememberDialogFocusRestore(
         anyDialogOpen = showNewCatPicker || showSortPicker || showFilterPicker || showMoreMenu || restoringDefaults || renaming != null || creatingCategory ||
-            deletingCategory != null || rangeEnd != null || editingPin != null || checkingPin != null,
+            deletingCategory != null || linkingFolders != null || rangeEnd != null || editingPin != null || checkingPin != null,
     )
 
     // CH+- key paging for the category list (same as Live/Movies/Series browse). The modifier consumes
@@ -298,7 +302,7 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                     itemsIndexed(rows, key = { _, r -> r.key }) { index, row ->
                         val inMoveRange = rangeAnchorKey != null && rangeMode == SpanSelector.Mode.MOVE
                         val inRenameRange = rangeAnchorKey != null && rangeMode == SpanSelector.Mode.RENAME
-                        val isInSpan = row.key in rangeSelectedKeys || renaming?.key == row.key || deletingCategory?.key == row.key
+                        val isInSpan = row.key in rangeSelectedKeys || renaming?.key == row.key || deletingCategory?.key == row.key || linkingFolders?.key == row.key
                         CategoryRow(
                             row = row,
                             inRangeMode = rangeAnchorKey != null && rangeMode == SpanSelector.Mode.HIDE,
@@ -341,6 +345,9 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
                             onOpenItems = { itemsReturnKey = row.key; vm.openItems(row) },
                             onDelete = if (row.categoryId == null) {
                                 { dialogReturn = rowFocusers[row.key]; deletingCategory = row }
+                            } else null,
+                            onLinkFolders = if (row.categoryId == null) {
+                                { dialogReturn = rowFocusers[row.key]; linkingFolders = row }
                             } else null,
                         )
                     }
@@ -441,6 +448,16 @@ fun CustomizeScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
             confirmLabel = stringResource(R.string.common_reset),
             onConfirm = { vm.restoreSectionDefaults(); restoringDefaults = false },
             onDismiss = { restoringDefaults = false },
+        )
+    }
+
+    linkingFolders?.let { row ->
+        val folders by remember(row.key) { vm.folderChoices(row) }.collectAsStateWithLifecycle(emptyList())
+        val playlistNames by vm.playlistNames.collectAsStateWithLifecycle()
+        LinkedFoldersDialog(
+            row.displayName, folders, playlistNames,
+            onToggle = { vm.setFolderLinked(row, it, !it.linked) },
+            onDismiss = { linkingFolders = null },
         )
     }
 
@@ -610,6 +627,8 @@ private fun CategoryRow(
     onOpenItems: () -> Unit,
     /** Set only for a custom category: a provider's own category cannot be deleted. */
     onDelete: (() -> Unit)?,
+    /** Set only for a custom category: the provider folders it follows. */
+    onLinkFolders: (() -> Unit)?,
 ) {
     val meta = listOfNotNull(
         row.hidden.takeIf { it }?.let { stringResource(R.string.settings_customize_hidden) },
@@ -630,6 +649,7 @@ private fun CategoryRow(
             onHideLongPress,
         ),
     ) + listOfNotNull(
+        onLinkFolders?.let { StageAction(OwnTVIcon.LAYERS, stringResource(R.string.settings_linked_folders), it) },
         onDelete?.let { StageAction(OwnTVIcon.TRASH, stringResource(R.string.common_delete), it, danger = true) },
     )
     StageSettingRow(
@@ -647,7 +667,7 @@ private fun CategoryRow(
             text = stringResource(R.string.settings_customize_description),
             hints = listOf(
                 stringResource(R.string.common_ok) to stringResource(R.string.settings_key_open),
-                "▶" to stringResource(R.string.settings_key_actions),
+                HorizontalDirection.END.arrow(LocalLayoutDirection.current) to stringResource(R.string.settings_key_actions),
                 stringResource(R.string.common_back) to stringResource(R.string.common_nav_settings),
             ),
             extra = { StageActionColumn(actions, focusRequester, actionsFocus) },
@@ -656,7 +676,7 @@ private fun CategoryRow(
         modifier = Modifier
             .focusRequester(focusRequester)
             .then(if (upFocusRequester != null) Modifier.upTo(upFocusRequester) else Modifier)
-            .focusProperties { right = actionsFocus }
+            .focusProperties { end = actionsFocus }
             .onFocusChanged { if (it.isFocused) onRowFocused() },
     )
 }

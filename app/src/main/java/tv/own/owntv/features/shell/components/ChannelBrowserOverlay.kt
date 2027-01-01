@@ -25,6 +25,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -34,6 +35,7 @@ import org.koin.androidx.compose.koinViewModel
 import tv.own.owntv.R
 import tv.own.owntv.core.database.entity.ChannelEntity
 import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
 import tv.own.owntv.core.i18n.horizontalDirection
 import tv.own.owntv.core.live.LiveKey
 import tv.own.owntv.core.parser.XtEpgEntry
@@ -78,6 +80,8 @@ fun ChannelBrowserOverlay(
     favoriteIds: Set<Long> = emptySet(),
     playlistMarks: Map<Long, PlaylistMark> = emptyMap(),
     showNumbers: Boolean = true,
+    /** The channels' programmes, opened from the right pane as in the channel list. */
+    guide: ChannelListGuide? = null,
     onMinute: (List<ChannelEntity>) -> Unit = {},
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -132,8 +136,9 @@ fun ChannelBrowserOverlay(
                     .width(440.mpx)
                     .fillMaxHeight()
                     .onFocusChanged { categoriesFocused = it.hasFocus }
-                    .onPreviewKeyEvent { e ->
-                        if (typing || e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    // After the search field and its microphone, which use both arrows between them.
+                    .onKeyEvent { e ->
+                        if (typing || e.type != KeyEventType.KeyDown) return@onKeyEvent false
                         when (e.key.horizontalDirection(layoutDirection)) {
                             // Nothing lies beyond the categories: Back is the way out.
                             HorizontalDirection.START -> true
@@ -159,7 +164,7 @@ fun ChannelBrowserOverlay(
                 onSelect = onWatch,
                 outward = HorizontalDirection.START,
                 onOutward = { runCatching { categoryFocus.requestFocus() } },
-                outwardHint = "◀" to stringResource(R.string.content_category_browser_title),
+                outwardHint = HorizontalDirection.START.arrow(layoutDirection) to stringResource(R.string.content_category_browser_title),
                 nowProgrammes = nowProgrammes,
                 nowPlaying = nowPlaying,
                 favoriteIds = favoriteIds,
@@ -170,13 +175,15 @@ fun ChannelBrowserOverlay(
                 autoFocus = false,
                 onFocusChannel = onFocusChannel,
                 onMinute = onMinute,
+                guide = guide,
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .widthIn(min = 560.mpx, max = 720.mpx)
                     .fillMaxHeight()
-                    // ▶ has nowhere to go from the list; kept here so focus cannot leave the panes.
+                    // ▶ opens the guide; without one it has nowhere to go and is kept here, so focus
+                    // cannot leave the panes.
                     .onPreviewKeyEvent { e ->
-                        e.type == KeyEventType.KeyDown && e.key.horizontalDirection(layoutDirection) == HorizontalDirection.END
+                        guide == null && e.type == KeyEventType.KeyDown && e.key.horizontalDirection(layoutDirection) == HorizontalDirection.END
                     },
             )
         }

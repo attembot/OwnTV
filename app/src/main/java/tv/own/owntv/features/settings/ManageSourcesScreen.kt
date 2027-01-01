@@ -1,6 +1,7 @@
 package tv.own.owntv.features.settings
 
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.key
 import tv.own.owntv.ui.stage.stageGlass
 import tv.own.owntv.ui.theme.stageAccent
 import tv.own.owntv.ui.theme.stageText
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,6 +41,8 @@ import tv.own.owntv.ui.components.OwnTVIcon
 import tv.own.owntv.ui.theme.mpx
 import androidx.compose.ui.focus.onFocusChanged
 import tv.own.owntv.core.database.entity.SourceEntity
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
 import tv.own.owntv.core.model.SourceType
 import tv.own.owntv.core.sync.SyncCounts
 import tv.own.owntv.core.sync.SyncProgressCounts
@@ -72,7 +76,7 @@ fun ManageSourcesScreen(onBack: () -> Unit, modifier: Modifier = Modifier, start
     val sources = remember(allSources) { allSources.sortedBy { it.type == SourceType.JELLYFIN } }
     val destination = org.koin.compose.koinInject<tv.own.owntv.core.download.DownloadDestination>()
     val webdav by destination.servers.collectAsStateWithLifecycle()
-    val locale = androidx.compose.ui.text.intl.Locale.current.platformLocale
+    val locale = androidx.compose.ui.platform.LocalConfiguration.current.locales[0]
     val importState by vm.importState.collectAsStateWithLifecycle()
     val progress by vm.progress.collectAsStateWithLifecycle()
     val playlistAutoRefresh by vm.playlistAutoRefresh.collectAsStateWithLifecycle()
@@ -329,34 +333,42 @@ fun ManageSourcesScreen(onBack: () -> Unit, modifier: Modifier = Modifier, start
                     val home = source.type == SourceType.JELLYFIN
                     if (index == 0 && !home) tv.own.owntv.ui.stage.StageGroupLabel(stringResource(R.string.settings_sources_online).uppercase(locale))
                     if (home && sources.getOrNull(index - 1)?.type != SourceType.JELLYFIN) tv.own.owntv.ui.stage.StageGroupLabel(homeLabel)
-                    val isDefault = source.id == defaultId
-                    val counts by remember(source.id) { vm.contentCounts(source.id) }.collectAsStateWithLifecycle(null)
-                    val syncState by remember(source.id) { vm.syncState(source.id) }.collectAsStateWithLifecycle(CatalogSyncState.Idle)
-                    val rowFocus = when {
-                        source.id == contextId -> contextFocus
-                        index == 0 -> firstRowFocus
-                        else -> null
+                    val group = sources.filter { (it.type == SourceType.JELLYFIN) == home }
+                    // Keyed: Move up / Move down reorder the rows, and the moved playlist keeps its panel.
+                    key(source.id) {
+                        val isDefault = source.id == defaultId
+                        val counts by remember(source.id) { vm.contentCounts(source.id) }.collectAsStateWithLifecycle(null)
+                        val syncState by remember(source.id) { vm.syncState(source.id) }.collectAsStateWithLifecycle(CatalogSyncState.Idle)
+                        val rowFocus = when {
+                            source.id == contextId -> contextFocus
+                            index == 0 -> firstRowFocus
+                            else -> null
+                        }
+                        SourceRow(
+                            source = source,
+                            autoRefresh = playlistAutoRefresh[source.id] ?: PlaylistRefresh.OFF,
+                            isDefault = isDefault,
+                            expiry = sourceExpiry[source.id],
+                            counts = counts,
+                            syncState = syncState,
+                            isDeleting = source.id in deletingIds,
+                            rowFocus = rowFocus,
+                            actionsFocus = actionsFocus,
+                            keepPanel = source.id == contextId,
+                            place = playlistPlaceLine(group.indexOf(source), group.size),
+                            orderActions = epgSourceOrderActions(group.size) { up ->
+                                contextId = source.id; contextIndex = index; vm.movePlaylist(source, up)
+                            },
+                            onFocused = { contextId = source.id; contextIndex = index },
+                            onEdit = { contextId = source.id; contextIndex = index; editingSource = source },
+                            onTest = { contextId = source.id; contextIndex = index; vm.testSource(source) },
+                            onResync = { contextId = source.id; contextIndex = index; resyncChoice = source },
+                            onCleanNames = { contextId = source.id; contextIndex = index; nameCleanup = source },
+                            onSignOut = { vm.signOutJellyfin(source.id) },
+                            onCancelSync = { contextId = source.id; contextIndex = index; vm.cancelResync(source) },
+                            onDelete = { contextId = source.id; contextIndex = index; confirmDelete = source },
+                        )
                     }
-                    SourceRow(
-                        source = source,
-                        autoRefresh = playlistAutoRefresh[source.id] ?: PlaylistRefresh.OFF,
-                        isDefault = isDefault,
-                        expiry = sourceExpiry[source.id],
-                        counts = counts,
-                        syncState = syncState,
-                        isDeleting = source.id in deletingIds,
-                        rowFocus = rowFocus,
-                        actionsFocus = actionsFocus,
-                        keepPanel = source.id == contextId,
-                        onFocused = { contextId = source.id; contextIndex = index },
-                        onEdit = { contextId = source.id; contextIndex = index; editingSource = source },
-                        onTest = { contextId = source.id; contextIndex = index; vm.testSource(source) },
-                        onResync = { contextId = source.id; contextIndex = index; resyncChoice = source },
-                        onCleanNames = { contextId = source.id; contextIndex = index; nameCleanup = source },
-                        onSignOut = { vm.signOutJellyfin(source.id) },
-                        onCancelSync = { contextId = source.id; contextIndex = index; vm.cancelResync(source) },
-                        onDelete = { contextId = source.id; contextIndex = index; confirmDelete = source },
-                    )
                 }
                 // WebDAV servers: the same list as Downloads › Download servers, edited in the same form.
                 if (webdav.isNotEmpty() && sources.none { it.type == SourceType.JELLYFIN }) tv.own.owntv.ui.stage.StageGroupLabel(homeLabel)
@@ -434,6 +446,8 @@ private fun SourceRow(
     rowFocus: FocusRequester?,
     actionsFocus: FocusRequester,
     keepPanel: Boolean,
+    place: String?,
+    orderActions: List<StageAction>,
     onFocused: () -> Unit,
     onEdit: () -> Unit,
     onTest: () -> Unit,
@@ -453,7 +467,8 @@ private fun SourceRow(
             SourceType.JELLYFIN -> R.string.setup_jellyfin
             SourceType.LOCAL_BACKUP -> R.string.settings_sources_backup
         },
-        source.url,
+        // Never the account in it: the user name and password of an M3U address are the login.
+        tv.own.owntv.core.network.HttpClient.redactUrl(source.url),
     )
     val visibleCounts = if (activeSync == null) counts?.breakdownText() else activeCounts?.displayText()
     val sep = stringResource(R.string.settings_sources_details_separator)
@@ -484,8 +499,7 @@ private fun SourceRow(
         StageAction(OwnTVIcon.INFO, stringResource(R.string.settings_sources_info), onTest),
         if (source.type != SourceType.JELLYFIN) StageAction(OwnTVIcon.SPARKLE, stringResource(R.string.settings_sources_clean_names), onCleanNames) else null,
         if (source.type == SourceType.JELLYFIN && source.password != null) StageAction(OwnTVIcon.CLOSE, stringResource(R.string.jellyfin_sign_out), onSignOut) else null,
-        StageAction(OwnTVIcon.TRASH, stringResource(R.string.settings_sources_delete), onDelete, danger = true),
-    )
+    ) + orderActions + StageAction(OwnTVIcon.TRASH, stringResource(R.string.settings_sources_delete), onDelete, danger = true)
     StageSettingRow(
         icon = OwnTVIcon.PLAYLIST,
         title = source.name,
@@ -495,10 +509,10 @@ private fun SourceRow(
         keepPanel = keepPanel,
         help = SettingHelp(
             title = source.name,
-            // The address on one line, the counts on the next.
-            text = listOfNotNull(typeName, visibleCounts).joinToString("\n"),
+            // The address on one line, the counts on the next, then its place among the playlists.
+            text = listOfNotNull(typeName, visibleCounts, place).joinToString("\n"),
             hints = listOf(
-                "▶" to stringResource(R.string.settings_key_actions),
+                HorizontalDirection.END.arrow(LocalLayoutDirection.current) to stringResource(R.string.settings_key_actions),
                 stringResource(R.string.common_back) to stringResource(R.string.common_nav_settings),
             ),
             extra = {
@@ -515,7 +529,7 @@ private fun SourceRow(
         ),
         modifier = Modifier
             .focusRequester(back)
-            .focusProperties { right = actionsFocus }
+            .focusProperties { end = actionsFocus }
             .onFocusChanged { if (it.isFocused) onFocused() },
     )
 }

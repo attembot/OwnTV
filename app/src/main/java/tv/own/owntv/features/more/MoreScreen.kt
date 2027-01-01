@@ -40,6 +40,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +58,9 @@ import tv.own.owntv.features.settings.DeveloperScreen
 import tv.own.owntv.features.settings.LocalSyncScreen
 import tv.own.owntv.features.settings.SettingsViewModel
 import tv.own.owntv.features.settings.lock.SettingsPinViewModel
+import tv.own.owntv.core.i18n.HorizontalDirection
+import tv.own.owntv.core.i18n.arrow
+import tv.own.owntv.core.i18n.horizontalDirection
 import tv.own.owntv.core.settings.guardsPage
 import tv.own.owntv.features.shell.components.RailAvatar
 import tv.own.owntv.player.PlaybackErrorLog
@@ -114,6 +118,7 @@ fun MoreScreen(
     val pinShut: (MoreItem) -> Boolean = { it in PIN_PAGES && pinLock.guardsPage(pinPagesUnlocked) }
     var chosen by rememberSaveable { mutableStateOf(MoreItem.SETTINGS) }
     // A guarded page left chosen on an earlier visit stays shut until the PIN is entered again.
+    val moreLayoutDirection = LocalLayoutDirection.current
     val selected by rememberUpdatedState(if (pinShut(chosen)) MoreItem.SETTINGS else chosen)
     val itemFocus = remember { MoreItem.entries.associateWith { FocusRequester() } }
     // What OK / ▶ focuses on the page: a fixed target, or the page's own choice (its first row).
@@ -168,7 +173,7 @@ fun MoreScreen(
                 // ◀ back from the page lands on the item that page belongs to.
                 .focusProperties { onEnter = { runCatching { itemFocus.getValue(selected).requestFocus() } } }
                 .onPreviewKeyEvent { e ->
-                    e.type == KeyEventType.KeyDown && e.key == Key.DirectionRight && enterPage()
+                    e.type == KeyEventType.KeyDown && e.key.horizontalDirection(moreLayoutDirection) == HorizontalDirection.END && enterPage()
                 }
                 .focusGroup(),
         ) {
@@ -200,7 +205,7 @@ fun MoreScreen(
             StageKeyHints(
                 listOf(
                     stringResource(R.string.common_ok) to stringResource(R.string.content_key_select),
-                    "▶" to stringResource(R.string.content_key_enter),
+                    HorizontalDirection.END.arrow(moreLayoutDirection) to stringResource(R.string.content_key_enter),
                     stringResource(R.string.common_back) to stringResource(R.string.content_key_menu),
                 ),
                 Modifier.padding(start = 14.mpx),
